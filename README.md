@@ -1,6 +1,6 @@
 # Contas em Dia
 
-Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank e Mercado Pago. A demonstração tem dados fictícios. O modo **Minhas contas** usa a agenda privada do usuário e consulta os bancos configurados.
+Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank, Mercado Pago e InfinitePay. A demonstração tem dados fictícios. O modo **Minhas contas** usa a agenda privada do usuário e consulta os bancos configurados.
 
 ## Conectar as contas pessoais
 
@@ -18,9 +18,14 @@ Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank e M
 | PLUGGY_ITAU_ITEM_ID | Item da conexão Itaú |
 | PLUGGY_NUBANK_ITEM_ID | Item da conexão Nubank |
 | PLUGGY_PICPAY_ITEM_ID | Item da conexão PicPay |
+| PLUGGY_INFINITEPAY_ITEM_ID | Item da conexão InfinitePay |
 | PLUGGY_MERCADOPAGO_ITEM_ID | Item da conexão Mercado Pago |
 
 [Guia oficial de acesso pessoal](https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use) · [Cobertura por instituição](https://docs.pluggy.ai/pt/docs/open-finance/overview)
+
+## Agenda com dados do banco
+
+Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e parcelas de empréstimo com data e valor informados para o mês selecionado. Ao escolher uma fatura, confira o valor em aberto. Para vincular um compromisso manual, selecione o lançamento existente da mesma instituição. Uma única coincidência de data e valor já vem selecionada para confirmação. O vínculo preserva a descrição, o valor e a data cadastrados e identifica o compromisso pelo ID bancário nas consultas seguintes.
 
 ## Leitura dos valores
 

@@ -1,16 +1,18 @@
 "use client";
 import {useEffect,useRef,useState, type FormEvent} from "react";
 import {Activity, ArrowDownLeft, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, CreditCard, Landmark, LayoutGrid, Link2, ListFilter, ListOrdered, Plus, RefreshCw, Repeat2, Search, Wallet, X} from "lucide-react";
-import {banks,bankIds,cashTotals,classify,emptyBank,kinds,money,monthName,moveMonth,sampleData,showDate,validateDue,type Bank,type BankData,type Bill,type Due,type Kind,type Mode,type Tx} from "../lib/finance";
+import SuggestionPicker from "./suggestion-picker";
+import {bankSuggestions,banks,bankIds,cashTotals,classify,emptyBank,kinds,money,monthName,moveMonth,sampleData,showDate,validateDue,type Bank,type BankData,type Bill,type Due,type Kind,type Mode,type Tx} from "../lib/finance";
 
 const tabs=[{label:"Visão geral",icon:LayoutGrid},{label:"Extrato",icon:ListOrdered},{label:"Agenda",icon:CalendarDays},{label:"Conexões",icon:Link2}] as const;
 type Tab = typeof tabs[number]["label"];
 type WalletState = {due:Due[];overrides:Record<string,boolean>};
-type Change = {action:"save";record:Due}|{action:"paid";id:string;paid:boolean}|{action:"transfer";id:string;internal:boolean};
+type Change = {action:"link";record:Due;target:string}|{action:"save"|"edit"|"import";record:Due}|{action:"paid";id:string;paid:boolean}|{action:"transfer";id:string;internal:boolean};
 const emptyWallet=():WalletState=>({due:[],overrides:{}});
 function updateWallet(w:WalletState,c:Change):WalletState {
   if(c.action==="transfer") return {...w,overrides:{...w.overrides,[c.id]:c.internal}};
   if(c.action==="paid") return {...w,due:w.due.map(x=>x.id===c.id?{...x,paid:c.paid}:x)};
+  if(c.action==="link") return {...w,due:w.due.map(d=>d.id===c.target?{...d,id:c.record.id}:d)};
   const old=w.due.find(x=>x.id===c.record.id);
   return {...w,due:[...w.due.filter(x=>x.id!==c.record.id),{...c.record,paid:old?.paid??false}]};
 }
@@ -70,6 +72,7 @@ export default function Dashboard({today}:{today:string}) {
   const [query,setQuery]=useState(""),[ledgerFilter,setLedgerFilter]=useState("all"),[agendaFilter,setAgendaFilter]=useState("month");
   const [editing,setEditing]=useState<Due|null>(null),[saving,setSaving]=useState(false),[error,setError]=useState(""),[toast,setToast]=useState("");
   const [needsSignIn,setNeedsSignIn]=useState(false);
+  const [picking,setPicking]=useState(false);
   const demoKey="contas-em-dia:demo:v1:"+current;
   useEffect(()=>{
     try{
@@ -118,7 +121,7 @@ export default function Dashboard({today}:{today:string}) {
         const next=updateWallet(demo,c);setDemo(next);
         try{localStorage.setItem(demoKey,JSON.stringify(next));}catch{}
       }
-      setEditing(null);setToast(c.action==="transfer"?"Classificação atualizada.":"Agenda atualizada.");
+      setPicking(false);setEditing(null);setToast(c.action==="transfer"?"Classificação atualizada.":"Agenda atualizada.");
     }catch(e){setError(e instanceof Error?e.message:"A alteração não foi salva.");}
     finally{setSaving(false);}
   }
@@ -141,6 +144,8 @@ export default function Dashboard({today}:{today:string}) {
   const incomplete=mode==="personal" && loaded && selected.some(d=>d.state!=="ok"||d.warnings.length>0);
   const flow=(n:number)=>sourceOk?money(n):"—";
   const scheduledAmount=canEdit?money(openCents):"—";
+  const suggestions=bankSuggestions(selected,allTx,today);
+  function pickDue(){setError("");setPicking(true);}
   const bills=selected.flatMap(d=>d.bills),loans=selected.flatMap(d=>d.loans);
   return <div className="app"><header className="topbar"><div className="shell topbar-in">
     <button className="brand" onClick={()=>go("Visão geral")} aria-label="Contas em Dia, visão geral"><span className="brandmark"><Activity size={23} strokeWidth={2.8}/></span><span>Contas <i>em Dia</i></span></button>
@@ -166,13 +171,13 @@ export default function Dashboard({today}:{today:string}) {
           <span className="bank-line"><BankMark bank={b.bank}/><span>{banks[b.bank].name}</span></span><strong>{b.balance===null?"—":money(b.balance)}</strong>
           <small>{mode==="demo"?"Saldo simulado":b.state==="missing"?"A conectar":b.state==="error"?"Revisar conexão":b.asOf?"Atualizado em "+showDate(b.asOf):"Saldo informado"}</small></button>)}</div></section>
       <div className="bottom-grid"><section className="panel"><div className="panel-head"><h2>Últimas movimentações</h2><button className="text-button" onClick={()=>go("Extrato")}>Ver extrato</button></div><Ledger rows={allTx.slice(0,5)} full={false} save={save} saving={saving}/></section>
-      <section className="panel"><div className="panel-head"><h2>Vencimentos do mês</h2><button className="add-button" disabled={!canEdit} onClick={()=>newDue()} aria-label="Novo vencimento"><Plus size={17}/></button></div><AgendaList rows={open.slice(0,5)} today={today} full={false} save={save} edit={setEditing} saving={saving}/></section></div>
+      <section className="panel"><div className="panel-head"><h2>Vencimentos do mês</h2><button className="add-button" disabled={!canEdit} onClick={pickDue} aria-label="Novo vencimento"><Plus size={17}/></button></div><AgendaList rows={open.slice(0,5)} today={today} full={false} save={save} edit={setEditing} saving={saving}/></section></div>
     </>}
     {tab==="Extrato" && <section className="panel"><div className="panel-head wrap"><div><h2>Movimentações</h2><p className="fine">O fluxo de caixa considera os débitos e créditos efetivados nas contas. As compras do cartão ficam no extrato para consulta.</p></div>
       <label className="search"><Search size={17}/><input type="search" aria-label="Pesquisar movimentação" placeholder="Pesquisar movimentação" value={query} onChange={e=>setQuery(e.target.value)}/></label></div>
       <div className="chips">{[["all","Todas"],["in","Entradas"],["out","Saídas"],["own","Transferências próprias"],["card","Cartão"]].map(([id,label])=><button key={id} aria-pressed={ledgerFilter===id} onClick={()=>setLedgerFilter(id)}>{label}</button>)}</div>
       <Ledger rows={fieldRows} full save={save} saving={saving||!canEdit}/></section>}
-    {tab==="Agenda" && <><section className="panel"><div className="panel-head wrap"><div><h2>Contas, cartões e empréstimos</h2><p className="fine">Marcar como pago atualiza a agenda. O débito entra no fluxo quando aparece no extrato bancário.</p></div><button className="primary" disabled={!canEdit} onClick={()=>newDue()}><Plus size={17}/>Novo vencimento</button></div>
+    {tab==="Agenda" && <><section className="panel"><div className="panel-head wrap"><div><h2>Contas, cartões e empréstimos</h2><p className="fine">Marcar como pago atualiza a agenda. O débito entra no fluxo quando aparece no extrato bancário.</p></div><button className="primary" disabled={!canEdit} onClick={pickDue}><Plus size={17}/>Novo vencimento</button></div>
       <div className="chips">{[["month","No mês"],["late","Em atraso"],["all","Todos os meses"]].map(([id,label])=><button key={id} aria-pressed={agendaFilter===id} onClick={()=>setAgendaFilter(id)}>{label}</button>)}</div><AgendaList rows={agenda} today={today} full save={save} edit={x=>{setError("");setEditing(x);}} saving={saving||!canEdit}/></section>
       {mode==="personal" && <div className="bottom-grid secondary"><section className="panel"><div className="panel-head"><h2>Faturas informadas pelo banco</h2></div><p className="fine">Confira o valor em aberto antes de incluir na agenda.</p>
         {bills.length?bills.map(b=><div className="ledger-row" key={b.id}><BankMark bank={b.bank}/><div className="row-copy"><strong>{b.title}</strong><small>{showDate(b.date)} · Total {money(b.cents)}</small></div><button className="text-button" disabled={!canEdit||w.due.some(x=>x.id===b.id)} onClick={()=>newDue(b)}>{w.due.some(x=>x.id===b.id)?"Na agenda":"Incluir"}</button></div>):<Empty>Nenhuma fatura recebida para este mês.</Empty>}</section>
@@ -183,6 +188,11 @@ export default function Dashboard({today}:{today:string}) {
         <li>Com o mesmo login, abra sua aplicação no <a href="https://dashboard.pluggy.ai" target="_blank" rel="noreferrer">Dashboard Pluggy</a>. Na aba Demo, use Conectar Conta e selecione MeuPluggy.</li>
         <li>Guarde o identificador de cada banco (itemId), o Client ID e o Client Secret. Configure-os nos segredos do servidor junto ao e-mail do titular do painel.</li>
       </ol><p className="fine">A fonte pessoal atualiza diariamente. Contas domésticas e parcelas com dados incompletos podem ser incluídas na agenda.</p><a className="text-button" target="_blank" rel="noreferrer" href="https://meu.pluggy.ai/api-guide"><CircleHelp size={15}/>Guia oficial de integração</a></section></div>}
-  </main>{editing && <DueForm key={editing.id} initial={editing} saving={saving} error={error} close={()=>setEditing(null)} save={r=>save({action:"save",record:r})}/>}
+  </main>{picking && <SuggestionPicker suggestions={suggestions} saved={w.due} loading={mode==="personal"&&!loaded}
+    busy={saving} error={error} close={()=>setPicking(false)} manual={()=>{setPicking(false);newDue();}}
+    add={s=>{if(s.kind==="cartao"){setPicking(false);newDue(s);}else void save({action:"import",record:s});}}
+    link={(record,target)=>save({action:"link",record,target:target.id})}/>}
+  {editing && <DueForm key={editing.id} initial={editing} saving={saving} error={error} close={()=>setEditing(null)} save={r=>save({action:w.due.some(d=>d.id===r.id)?"edit":r.id.includes(":bill:")?"import":"save",record:r})}/>}
   {toast && <div className="toast" role="status"><Check size={16}/>{toast}</div>}</div>;
 }
+

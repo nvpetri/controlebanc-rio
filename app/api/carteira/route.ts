@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { compromissos, classificacoes } from "../../../db/schema";
-import { validateDue } from "../../../lib/finance";
+import { bankSourceId, validateDue } from "../../../lib/finance";
 import { getChatGPTUser } from "../../chatgpt-auth";
 export const dynamic="force-dynamic";
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","Vary":"Cookie"}});
@@ -28,9 +28,29 @@ export async function POST(request:Request) {
   const owner=user.userId;
   try {
     const db=getDb();
-    if(body.action==="save" && validateDue(body.record)) {
+    if(["save","edit","import","link"].includes(String(body.action)) && validateDue(body.record)) {
       const {id,bank,title,kind,date,cents}=body.record;
       const fields={bank,title:title.trim(),kind,date,cents};
+      if(body.action==="link") {
+        const target=body.target;
+        if(typeof target!=="string" || target.includes(":") || !bankSourceId(id,bank)) return reply({error:"Vínculo inválido."},400);
+        try {
+          const result=await db.update(compromissos).set({id}).where(and(eq(compromissos.owner,owner),
+            eq(compromissos.id,target),eq(compromissos.bank,bank),eq(compromissos.paid,false))).returning({id:compromissos.id});
+          if(!result.length) return reply({error:"O vencimento mudou. Consulte novamente."},409);
+        } catch {return reply({error:"Não foi possível vincular. Atualize a agenda e confira o compromisso."},409);}
+        return reply({ok:true});
+      }
+      if(body.action==="import") {
+        const inserted=await db.insert(compromissos).values({owner,id,...fields,paid:false}).onConflictDoNothing().returning({id:compromissos.id});
+        if(!inserted.length) return reply({error:"Este compromisso já está na agenda. Atualize o painel."},409);
+        return reply({ok:true});
+      }
+      if(body.action==="edit") {
+        const changed=await db.update(compromissos).set(fields).where(and(eq(compromissos.owner,owner),eq(compromissos.id,id))).returning({id:compromissos.id});
+        if(!changed.length) return reply({error:"O vencimento mudou. Atualize o painel."},409);
+        return reply({ok:true});
+      }
       await db.insert(compromissos).values({owner,id,...fields,paid:false}).onConflictDoUpdate({target:[compromissos.owner,compromissos.id],set:fields});
     } else if(body.action==="paid" && typeof body.id==="string" && typeof body.paid==="boolean") {
       const res=await db.update(compromissos).set({paid:body.paid}).where(and(eq(compromissos.owner,owner),eq(compromissos.id,body.id))).returning({id:compromissos.id});

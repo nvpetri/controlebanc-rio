@@ -88,3 +88,14 @@ test("CPF mascarado não identifica transferência própria",()=>{
   const data=normalizeTx({id:"a",description:"Pix",amount:-9,currencyCode:"BRL",date:"2026-12-01",type:"DEBIT",status:"POSTED",paymentData:{payer:person,receiver:person}},"itau",{id:"bank",type:"BANK"});
   assert.equal(data.internal,false);
 });
+
+test("agenda sugere somente débitos bancários agendados e preserva IDs por instituição",()=>{
+  const {bankSuggestions,emptyBank}=require("../lib/finance.ts");
+  const bank=emptyBank("infinitepay","ok");
+  bank.bills=[{id:"infinitepay:bill:01",bank:"infinitepay",title:"Fatura",date:"2026-12-15",cents:21000}];
+  const pending=t("tx","infinitepay",-4000,{scheduled:true,pending:true});
+  const suggestions=bankSuggestions([bank],[pending,pending,{...pending,id:"c",rail:"card"},
+    {...pending,id:"x",internal:true},{...pending,id:"y",cents:3000},{...pending,id:"z",date:"2026-11-30"}],"2026-12-01");
+  assert.deepEqual(suggestions.map(x=>[x.id,x.cents]),[["infinitepay:scheduled:tx",4000],["infinitepay:bill:01",21000]]);
+  assert.ok(suggestions.every(validateDue));
+});

@@ -2,6 +2,7 @@ export const banks = {
   itau: {name: "Itaú", mark: "itaú", color: "#a9430a", bg: "#fff0dd"},
   nubank: {name: "Nubank", mark: "nu", color: "#6b31a0", bg: "#f0e5fa"},
   picpay: {name: "PicPay", mark: "P", color: "#087048", bg: "#dff5e8"},
+  infinitepay: {name: "InfinitePay", mark: "∞", color: "#beff61", bg: "#253319"},
   mercadopago: {name: "Mercado Pago", mark: "mp", color: "#056786", bg: "#daf3fb"},
 } as const;
 export type Bank = keyof typeof banks;
@@ -10,9 +11,9 @@ export const isBank = (v: unknown): v is Bank => typeof v === "string" && Object
 export const kinds = {conta: "Conta", cartao: "Fatura de cartão", emprestimo: "Parcela de empréstimo"} as const;
 export type Kind = keyof typeof kinds;
 export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
-export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; internal: boolean; ref?: string};
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; internal: boolean; ref?: string};
 export type Bill = {id: string; title: string; bank: Bank; date: string; cents: number};
-export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null};
+export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; installmentsDue?: Bill[]};
 export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; bills: Bill[]; loans: Loan[]; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
@@ -65,7 +66,7 @@ export function sampleData(month: string, today: string) {
   const current = today.slice(0,7);
   const latest = month === current ? Number(today.slice(-2)) : 26;
   const date = (d: number) => month+"-"+String(d).padStart(2,"0");
-  const base: Record<Bank,number> = {itau:323040,nubank:160000,picpay:98565,mercadopago:60230};
+  const base: Record<Bank,number> = {itau:323040,nubank:160000,picpay:98565,mercadopago:60230,infinitepay:0};
   const amounts: [Bank,string,number,number,("bank"|"card")?,boolean?,boolean?][] = [
     ["itau","Salário",350000,0],["picpay","Supermercado", -18460,0],
     ["nubank","Farmácia", -8680,1,"card"],["mercadopago","Venda recebida",28600,1],
@@ -82,5 +83,32 @@ export function sampleData(month: string, today: string) {
     {id:"demo-fatura-"+current,title:"Fatura Nubank",bank:"nubank",kind:"cartao",cents:64570,date:current+"-10",paid:false},
     {id:"demo-credito-"+current,title:"Crédito pessoal · parcela 4 de 12",bank:"itau",kind:"emprestimo",cents:47000,date:current+"-15",paid:false},
   ];
+  const sampleBank = data.find(b => b.bank === "itau");
+  sampleBank?.bills.push({id:"itau:bill:demo-"+month,bank:"itau",title:"Fatura Itaú",date:date(18),cents:24890});
   return {data,due};
 }
+
+export function bankSuggestions(data: BankData[], transactions: Tx[], today: string): Due[] {
+  const candidates: Due[] = [];
+  for (const bank of data) {
+    for (const bill of bank.bills) candidates.push({...bill, kind:"cartao", paid:false});
+    for (const loan of bank.loans) {
+      for (const installment of loan.installmentsDue ?? []) {
+        candidates.push({...installment, kind:"emprestimo", paid:false});
+      }
+    }
+  }
+  for (const tx of transactions) {
+    if (tx.rail !== "bank" || !tx.scheduled || tx.internal || tx.cents >= 0 || tx.date < today) continue;
+    candidates.push({id:tx.bank+":scheduled:"+tx.id, bank:tx.bank, title:tx.title, date:tx.date,
+      cents:-tx.cents, kind:"conta", paid:false});
+  }
+  const unique = new Map<string, Due>();
+  for (const candidate of candidates) {
+    candidate.title = candidate.title.slice(0,90);
+    if (validateDue(candidate)) unique.set(candidate.id, candidate);
+  }
+  return [...unique.values()].sort((a,b) => a.date.localeCompare(b.date));
+}
+export const bankSourceId = (id:string, bank:Bank) =>
+  ["bill","scheduled","installment"].some(type => id.startsWith(bank+":"+type+":"));

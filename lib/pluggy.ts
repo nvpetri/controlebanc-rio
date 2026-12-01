@@ -4,17 +4,18 @@ export type FinanceEnv = {
   FINANCE_OWNER_EMAIL?: string;
   PLUGGY_CLIENT_ID?: string;
   PLUGGY_CLIENT_SECRET?: string;
+  PLUGGY_INFINITEPAY_ITEM_ID?: string;
   PLUGGY_ITAU_ITEM_ID?: string;
   PLUGGY_NUBANK_ITEM_ID?: string;
   PLUGGY_PICPAY_ITEM_ID?: string;
   PLUGGY_MERCADOPAGO_ITEM_ID?: string;
 };
-const itemNames = {itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
+const itemNames = {infinitepay:"PLUGGY_INFINITEPAY_ITEM_ID",itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
 type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string};
 type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;category?:string;paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
 type Person = {documentNumber?:{type?:string;value?:string}};
 type BillRow = {id:string;dueDate:string;totalAmount:number;totalAmountCurrencyCode:string};
-type LoanRow = {id:string;productName?:string;currencyCode:string;payments?:{contractOutstandingBalance?:number};installments?:{dueInstallments?:number};dueDate?:string};
+type LoanRow = {id:string;productName?:string;currencyCode:string;payments?:{contractOutstandingBalance?:number};installments?:{dueInstallments?:number;balloonPayments?:{dueDate?:string;amount?:{value?:number;currencyCode?:string}}[]};dueDate?:string};
 type Page<T> = {results:T[];page?:number;totalPages?:number;next?:string|null};
 export function itemFor(env:FinanceEnv, bank:Bank) {return env[itemNames[bank]]?.trim();}
 export function hasCredentials(env:FinanceEnv) {return Boolean(env.PLUGGY_CLIENT_ID && env.PLUGGY_CLIENT_SECRET);}
@@ -56,7 +57,7 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const p=t.paymentData;
   const ownCategory=/same person|mesma pessoa|mesma titularidade/i.test(t.category??"");
   return {id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
-    rail:card?"card":"bank",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
+    rail:card?"card":"bank",scheduled:!card && t.status==="PENDING",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
 }
 async function auth(env:FinanceEnv, transport:typeof fetch) {
@@ -133,7 +134,12 @@ export async function readBank(env:FinanceEnv, bank:Bank, month:string, transpor
     try {
       const loans=await list<LoanRow>("/loans",{itemId});
       for(const l of loans) if(l.id && l.currencyCode==="BRL") data.loans.push({id:bank+":loan:"+l.id,bank,title:l.productName||"Contrato de crédito",
-        balance:asCents(l.payments?.contractOutstandingBalance),installments:l.installments?.dueInstallments??null,end:calendarDate(l.dueDate)});
+        balance:asCents(l.payments?.contractOutstandingBalance),installments:l.installments?.dueInstallments??null,end:calendarDate(l.dueDate),
+        installmentsDue:(l.installments?.balloonPayments??[]).flatMap(payment=>{
+          const date=calendarDate(payment.dueDate), cents=asCents(payment.amount?.value);
+          if(!date?.startsWith(month) || !cents || cents<0 || payment.amount?.currencyCode!=="BRL") return [];
+          return [{id:bank+":installment:"+l.id+":"+date+":"+cents,bank,title:l.productName||"Parcela de empréstimo",date,cents}];
+        })});
     } catch {notes.add("O conector não devolveu os contratos de crédito.");}
   } catch(e) {
     const message=e instanceof ProviderError && (e.status===401 || e.status===403) ? "Revise as credenciais e a autorização no Meu Pluggy." : "Consulta indisponível. Confira a conexão e tente novamente.";
