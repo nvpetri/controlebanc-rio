@@ -109,3 +109,17 @@ summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}
 .purchase-line span{overflow-wrap:anywhere;min-width:0}
 .purchase-line b{white-space:nowrap;font-weight:580}
 .card-purchases small{display:block;color:var(--muted);margin-top:3px}
+
+.pay-plan{margin:18px 0 24px}
+.plan-total{text-align:right}
+.plan-total strong{display:block;font-size:1.65rem;color:#ffda83}
+.plan-total small,.plan-day li small{display:block;color:var(--muted);font-size:.875rem}
+.plan-day{border-top:1px solid var(--line);padding:14px 0 4px}
+.plan-day-heading,.plan-day li{display:flex;justify-content:space-between;align-items:baseline;gap:14px}
+.plan-day-heading{color:#ffda83}
+.plan-day ul{list-style:none;padding:0;margin:8px 0}
+.plan-day li{padding:5px 0;font-size:.95rem}
+.plan-day li small{margin-top:2px}
+.plan-day li span:last-child{flex-shrink:0}
+.plan-attention{color:#ffda83;margin-top:10px}
+@media(max-width:500px){.plan-total{text-align:left}.pay-plan .panel-head{align-items:flex-start}.plan-day li{gap:8px}}

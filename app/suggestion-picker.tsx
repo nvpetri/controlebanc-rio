@@ -2,36 +2,32 @@
 import {useEffect,useRef,useState} from "react";
 import {banks,bankSourceId,kinds,money,showDate,type Due} from "../lib/finance";
 
-type Props = {suggestions:Due[]; saved:Due[]; loading:boolean; busy:boolean; error:string;
-  close:()=>void; manual:()=>void; add:(candidate:Due)=>void; link:(source:Due,target:Due)=>void};
+type Props = {suggestions:Due[]; saved:Due[]; busy:boolean; error:string;
+  close:()=>void; link:(source:Due,target:Due)=>void};
 
-export default function SuggestionPicker({suggestions,saved,loading,busy,error,close,manual,add,link}:Props) {
+export default function SuggestionPicker({suggestions,saved,busy,error,close,link}:Props) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [targets,setTargets]=useState<Record<string,string>>({});
   useEffect(()=>{const element=dialog.current;element?.showModal();return ()=>element?.close();},[]);
   const available=suggestions.filter(s=>!saved.some(d=>d.id===s.id));
   return <dialog className="dialog picker" ref={dialog} aria-labelledby="suggestion-title"
     onCancel={e=>{e.preventDefault();if(!busy)close();}}>
-    <div className="panel-head"><h2 id="suggestion-title">Novo vencimento</h2><button disabled={busy} onClick={close}>Fechar</button></div>
-    <p className="fine">Compromissos informados pelo banco no mês selecionado. Vincular mantém os dados do seu vencimento cadastrado.</p>
+    <div className="panel-head"><h2 id="suggestion-title">Vincular um cadastro</h2><button disabled={busy} onClick={close}>Fechar</button></div>
+    <p className="fine">Os vencimentos do banco já aparecem na agenda. Se você cadastrou a mesma conta com outros dados, escolha o cadastro correspondente.</p>
     {error && <p className="warn" role="alert">{error}</p>}
-    {loading && <p role="status">Consultando os bancos…</p>}
-    {!loading && !available.length && <p className="empty">Nenhum novo compromisso disponível para os filtros atuais.</p>}
     {available.map(s=>{
       const options=saved.filter(d=>d.bank===s.bank && !d.paid && !bankSourceId(d.id,d.bank));
-      const exact=options.filter(d=>d.date===s.date && d.cents===s.cents);
-      const target=options.find(d=>d.id===(targets[s.id]??(exact.length===1?exact[0].id:"")));
+      if (!options.length) return null;
+      const target=options.find(d=>d.id===targets[s.id]);
       return <section className="suggestion" key={s.id}>
         <small>{banks[s.bank].name} · {kinds[s.kind]}</small><h3>{s.title}</h3>
-        <p>{showDate(s.date)} · {money(s.cents)}{s.kind==="cartao"?" · Total da fatura":""}</p>
-        {!!options.length && <label>Vencimento já cadastrado<select value={target?.id??""}
+        <p>{showDate(s.date)} · {money(s.cents)}</p>
+        <label>Vencimento já cadastrado<select value={target?.id??""}
           onChange={e=>setTargets({...targets,[s.id]:e.target.value})}>
-          <option value="">Criar novo vencimento</option>{options.map(d=><option value={d.id} key={d.id}>{d.title} · {d.date.split("-").reverse().join("/")} · {money(d.cents)}</option>)}
-        </select></label>}
-        <button className="primary" disabled={busy} onClick={()=>target?link(s,target):add(s)}>
-          {target?"Vincular ao selecionado":s.kind==="cartao"?"Conferir e adicionar":"Adicionar à agenda"}</button>
+          <option value="">Selecionar</option>{options.map(d=><option value={d.id} key={d.id}>{d.title} · {showDate(d.date)} · {money(d.cents)}</option>)}
+        </select></label>
+        <button className="primary" disabled={busy||!target} onClick={()=>target && link(s,target)}>Vincular cadastro</button>
       </section>;
     })}
-    <button className="quiet" disabled={busy} onClick={manual}>Cadastrar manualmente</button>
   </dialog>;
 }

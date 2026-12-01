@@ -11,12 +11,13 @@ export const isBank = (v: unknown): v is Bank => typeof v === "string" && Object
 export const kinds = {conta: "Conta", cartao: "Fatura de cartão", emprestimo: "Parcela de empréstimo"} as const;
 export type Kind = keyof typeof kinds;
 export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
-export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; cardId?: string; billId?: string; billMonth?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
-export type Bill = {id: string; cardId?:string; title: string; bank: Bank; date: string; cents: number};
-export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; installmentsDue?: Bill[]};
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; cardPayment?: boolean; payroll?: boolean; recurringBill?: boolean; cardAdjustment?: boolean; cardId?: string; billId?: string; billMonth?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
+export type Bill = {id: string; cardId?:string; closing?:string|null; remaining?:number|null; kind?:Kind; title: string; bank: Bank; date: string; cents: number};
+export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; installmentsDue?: Bill[]; projections?: {date:string;cents:number|null}[]};
 export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null;
-  activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
-export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; warnings: string[]; asOf: string | null};
+  closing?:string|null; openAmount?:number|null; cycleAmounts?:Record<string,number>; activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
+export type Payday = {date:string; estimated:boolean};
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:Bill[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 export function localDay(now = new Date()) {
@@ -109,18 +110,22 @@ export function sampleData(month: string, today: string) {
     {id:"demo-credito-"+current,title:"Crédito pessoal · parcela 4 de 12",bank:"itau",kind:"emprestimo",cents:47000,date:current+"-15",paid:false},
   ];
   const itau = data.find(b => b.bank === "itau")!;
-  const invoice:Bill={id:"itau:bill:demo-"+month,cardId:"demo-itau",bank:"itau",title:"Fatura Itaú",date:date(18),cents:24890};
+  const invoice:Bill={id:"itau:bill:demo-"+month,cardId:"demo-itau",bank:"itau",title:"Fatura Itaú",date:date(24),closing:date(15),cents:24890};
   itau.bills.push(invoice);
+  itau.paydays=[5,20].map(day=>({date:date(day),estimated:true})).concat({date:moveMonth(month,1)+"-05",estimated:true});
+  const picpay=data.find(b=>b.bank==="picpay")!;
+  picpay.tx.push({id:"demo:water:"+month,bank:"picpay",rail:"bank",date:date(3),title:"Conta de água",
+    cents:-8250,internal:false,pending:date(3)>=today,scheduled:date(3)>=today});
   const next=moveMonth(month,1), previous=moveMonth(month,-1);
   const installment:Tx={id:"demo-parcela-"+next,cardId:"demo-itau",bank:"itau",title:"Livraria",
     date:next+"-02",billMonth:next,cents:-3900,rail:"card",pending:true,internal:false,installment:{number:2,total:3}};
   itau.cards.push({id:"demo-itau",bank:"itau",name:"Visa Platinum",lastFour:"4321",balance:24890,
-    limit:250000,available:225110,due:invoice.date,invoices:[invoice],activity:[installment]});
+    limit:250000,available:225110,due:invoice.date,invoices:[invoice],activity:[installment],cycleAmounts:{[next]:3900}});
   const nubank=data.find(b=>b.bank==="nubank")!;
   const purchases=nubank.tx.filter(t=>t.rail==="card");
   for (const row of purchases) {row.cardId="demo-nu";row.billMonth=month;row.pending=true;}
   nubank.cards.push({id:"demo-nu",bank:"nubank",name:"Gold",lastFour:"5678",balance:8680,
-    limit:150000,available:141320,due:previous+"-20",invoices:[],activity:purchases});
+    limit:150000,available:141320,due:previous+"-20",invoices:[],activity:purchases,cycleAmounts:purchases.length ? {[month]:-purchases.reduce((sum,t)=>sum+t.cents,0)} : {}});
   return {data,due};
 }
 
@@ -137,7 +142,7 @@ export function bankSuggestions(data: BankData[], transactions: Tx[], today: str
   for (const tx of transactions) {
     if (tx.rail !== "bank" || !tx.scheduled || tx.internal || tx.cents >= 0 || tx.date < today) continue;
     candidates.push({id:tx.bank+":scheduled:"+tx.id, bank:tx.bank, title:tx.title, date:tx.date,
-      cents:-tx.cents, kind:tx.loanPayment ? "emprestimo" : "conta", paid:false});
+      cents:-tx.cents, kind:tx.loanPayment ? "emprestimo" : tx.cardPayment ? "cartao" : "conta", paid:false});
   }
   const unique = new Map<string, Due>();
   for (const candidate of candidates) {

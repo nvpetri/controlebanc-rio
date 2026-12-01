@@ -63,8 +63,8 @@ test("páginas de extrato são reunidas e deduplicadas, e o saldo do cartão fic
         const a=u.searchParams.get("accountId");
         if(a==="card")return Response.json({results:[tx("compra",67.5,{type:"DEBIT"})],next:null});
         if(a==="savings")return Response.json({results:[],next:null});
-        assert.equal(u.searchParams.get("dateFrom"),"2026-12-01T00:00:00.000Z");
-        assert.equal(u.searchParams.get("dateTo"),"2026-12-31T23:59:59.999Z");
+        assert.equal(u.searchParams.get("dateFrom"),"2026-09-01T00:00:00.000Z");
+        assert.equal(u.searchParams.get("dateTo"),"2027-01-31T23:59:59.999Z");
         return u.searchParams.has("after")? Response.json({results:[tx("a",180),tx("b",-67.5)],next:null}):Response.json({results:[tx("a",180)],next:"?accountId=checking&after=nextPage"});
       }
       case "/bills":return Response.json({results:[{id:"f",dueDate:"2026-12-13",totalAmount:67.5,totalAmountCurrencyCode:"BRL"}]});
@@ -72,7 +72,7 @@ test("páginas de extrato são reunidas e deduplicadas, e o saldo do cartão fic
       default:throw Error("rota inesperada");
     }
   };
-  const data=await readBank(config,"itau","2026-12",mock);
+  const data=await readBank(config,"itau","2026-12",mock,"2026-12-01");
   assert.equal(data.state,"ok");assert.deepEqual(data.warnings,[]);assert.equal(data.balance,40231);
   assert.equal(data.tx.length,3);assert.deepEqual(cashTotals(data.tx),{incoming:18000,outgoing:6750});
   assert.equal(data.bills[0].cents,6750);assert.equal(data.loans[0].balance,200000);assert.equal(data.loans[0].installments,null);
@@ -160,10 +160,10 @@ test("cada banco busca até o mês seguinte sem misturar ciclos, extrato e suges
         }
       }
     });
-    const data=await readBank({...itauConfig,[key]:"item"},bank,"2026-12",client);
+    const data=await readBank({...itauConfig,[key]:"item"},bank,"2026-12",client,"2026-12-01");
     assert.equal(data.state,"ok");
     assert.deepEqual(windows.cartao,["2026-11-01T00:00:00.000Z","2027-01-31T23:59:59.999Z"]);
-    assert.deepEqual(windows.conta,["2026-12-01T00:00:00.000Z","2026-12-31T23:59:59.999Z"]);
+    assert.deepEqual(windows.conta,["2026-09-01T00:00:00.000Z","2027-01-31T23:59:59.999Z"]);
     assert.equal(data.cards.length,1);
     const card=data.cards[0];
     assert.deepEqual(card.activity.filter(t=>t.billMonth==="2026-12").map(t=>t.title),["antes","vinculada","posterior"]);
@@ -306,4 +306,215 @@ test("a Agenda destaca a fatura do mês e identifica previsão, compras sem cicl
   html=render();
   assert.match(html,/Total informado · Vencimento em 21 dez/);
   assert.doesNotMatch(html,/Vencimento estimado em 23 dez/);
+});
+
+const {buildAgenda,reserveTotals,payPeriod}=require("../lib/agenda.ts");
+const {cashPlan}=require("../lib/bank-planning.ts");
+const {emptyBank}=require("../lib/finance.ts");
+const today="2026-12-20", december="2026-12";
+const bill=(id,date,cents,extra={})=>({id:"itau:bill:"+id,cardId:"card",bank:"itau",title:"Fatura Itaú",date,cents,...extra});
+function cardFixture() {
+  return {id:"card",bank:"itau",name:"Visa",lastFour:"1100",balance:391676,due:"2026-12-24",closing:"2026-12-15",cycleAmounts:{[december]:65445},invoices:[]};
+}
+test("ao receber dia 20 a reserva traz a fatura de 24 e os débitos até a véspera do próximo salário",()=>{
+  const bank=emptyBank("itau","ok");
+  const invoice=bill("dez","2026-12-24",65445,{closing:"2026-12-15"});
+  bank.bills=[invoice];bank.cards=[{...cardFixture(),invoices:[invoice]}];
+  const debit=t("agua","itau",-12000,{date:"2027-01-03",pending:true,scheduled:true});
+  const payday={date:"2027-01-05",estimated:false};
+  const nextPay=payPeriod(december,today,[{date:today,estimated:false},payday]);
+  assert.deepEqual(nextPay,{start:today,end:"2027-01-04",next:payday});
+  const expense=t("cash","itau",-400,{pending:true,scheduled:true,date:payday.date});
+  const rows=buildAgenda([bank],[debit,debit,expense],[],december,today);
+  const untilPay=rows.filter(r=>r.date>=nextPay.start && r.date<=nextPay.end);
+  assert.deepEqual(untilPay.map(r=>[r.bank,r.date,r.cents]),[["itau","2026-12-24",65445],["itau","2027-01-03",12000]]);
+  assert.equal(untilPay[0].closing,"2026-12-15");
+  assert.deepEqual(reserveTotals(untilPay),{informed:77445,forecast:0,unknown:0});
+  assert.equal(payPeriod(december,today,[]).end,"2026-12-31");
+  const React=require("react");
+  const {PayPlan}=require("../app/pay-plan.tsx");
+  const html=require("react-dom/server").renderToStaticMarkup(React.createElement(PayPlan,{month:december,today,rows,paydays:[payday],ready:true,canShowTotal:true}));
+  assert.match(html,/774,45/);assert.match(html,/Fechamento em 15 dez/);assert.match(html,/24 dez/);assert.match(html,/03 jan/);
+});
+test("previsão é substituída pelo documento, sem usar limite ou atribuir uma data inventada",()=>{
+  const bank=emptyBank("itau","ok"), card=cardFixture();
+  bank.cards=[card];
+  const rows=()=>buildAgenda([bank],[],[],december,today).filter(r=>r.month===december);
+  assert.deepEqual(reserveTotals(rows()),{informed:0,forecast:65445,unknown:0});
+  card.due=null;
+  assert.equal(rows()[0].date,null);assert.equal(rows()[0].cents,65445);
+  assert.deepEqual(reserveTotals(rows()),{informed:0,forecast:0,unknown:1});
+  card.cycleAmounts={};assert.equal(rows()[0].cents,null);
+  const actual=bill("emitida","2026-12-24",69500);
+  card.invoices=[actual];bank.bills=[actual];
+  assert.equal(rows().length,1);assert.equal(rows()[0].estimated,undefined);assert.equal(reserveTotals(rows()).informed,69500);
+  actual.remaining=0;assert.equal(rows()[0].paid,true);assert.equal(reserveTotals(rows()).informed,0);
+});
+test("cadastro antigo, importação com baixa e débito bancário da mesma fatura reconciliam uma vez",()=>{
+  const bank=emptyBank("itau","ok"), invoice=bill("emitida","2026-12-24",69500);
+  bank.bills=[invoice];
+  const manual={id:"antigo",kind:"cartao",date:invoice.date,bank:"itau",title:"Minha fatura",cents:69500,paid:false};
+  const scheduled=t("agendado","itau",-69500,{cardPayment:true,pending:true,scheduled:true,date:invoice.date});
+  const result=buildAgenda([bank],[scheduled],[manual],december,today);
+  assert.equal(result.length,1);assert.equal(result[0].saved.id,"antigo");assert.match(result[0].note,/já agendado/);
+  assert.equal(reserveTotals(result).informed,69500);
+  const linked={...manual,id:invoice.id,paid:true};
+  assert.deepEqual(reserveTotals(buildAgenda([bank],[],[linked],december,today)),{informed:0,forecast:0,unknown:0});
+  const posted=t("pg","itau",-5500,{date:today});
+  const saved={...manual,id:"itau:scheduled:pg",kind:"conta",cents:5500,date:today};
+  assert.equal(buildAgenda([], [posted],[saved],december,today)[0].bankPaid,true);
+  const two=buildAgenda([bank],[],[manual,{...manual,id:"segundo"}],december,today);
+  assert.equal(two.length,3);
+});
+test("baixa da fatura usa pagamentos do ciclo imediatamente seguinte do mesmo cartão",async()=>{
+  const payment=(id,amount)=>({id,amount,paymentDate:"2026-12-12",currencyCode:"BRL"});
+  const fee=(id,type,amount,additionalInfo)=>({id,type,amount,additionalInfo,currencyCode:"BRL"});
+  const base=invoice("a","2026-12-12",100);
+  Object.assign(base,{billClosingDate:"2026-12-04",payments:[payment("ciclo-anterior",100)],financeCharges:[]});
+  const following=invoice("b","2027-01-12",200);
+  const bills=[base,following];
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item")return {status:"UPDATED"};
+    if(u.pathname==="/accounts")return {results:[simpleCard]};
+    if(u.pathname==="/bills")return {results:bills};
+    return {results:[]};
+  });
+  const read=async()=>(await readBank(itauConfig,"itau",december,mock,today)).bills[0];
+  assert.equal((await read()).remaining,null);
+  following.financeCharges=[fee("iof","IOF",5),fee("info","OTHER",30,"Saldo em atraso")];
+  following.payments=[payment("p",75),payment("p",75)];
+  assert.equal((await read()).remaining,3000);
+  following.payments.push(payment("p2",30));const settled=await read();
+  assert.equal(settled.closing,"2026-12-04");assert.equal(settled.remaining,0);
+  following.dueDate="2027-02-12";assert.equal((await read()).remaining,null);
+  following.dueDate="2027-01-12";following.financeCharges.push(fee("outro","OTHER",2,"Origem desconhecida"));
+  assert.equal((await read()).remaining,null);
+  const bank=emptyBank("itau","ok");bank.bills=[await read()];
+  const row=buildAgenda([bank],[],[],december,today)[0];assert.ok(row.verify);assert.equal(row.paid,false);
+});
+test("subtotal do cartão usa a competência, estornos e fechamento e exclui pagamento de fatura",async()=>{
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item")return {status:"UPDATED"};
+    if(u.pathname==="/accounts")return {results:[{...simpleCard,creditData:{balanceDueDate:"2026-12-24",balanceCloseDate:"2026-12-15"}}]};
+    if(u.pathname==="/bills")return {results:[{...invoice("nov","2026-11-24",100),billClosingDate:"2026-11-15"}]};
+    if(u.pathname==="/v2/transactions")return {results:[
+      creditTx("compra","2026-12-02",{billForecastDate:december},{amount:120}),
+      creditTx("compra","2026-12-02",{billForecastDate:december},{amount:120}),
+      creditTx("limitada","2026-12-09",{},{amount:10}),
+      creditTx("fora","2026-12-18",{},{amount:70}),
+      creditTx("estorno","2026-12-08",{billForecastDate:december},{amount:-25,type:"CREDIT",operationType:"ESTORNO"}),
+      creditTx("pagamento","2026-12-02",{billForecastDate:december},{amount:-40,type:"CREDIT",operationType:"PAGAMENTO_FATURA"})
+    ]};
+    return {results:[]};
+  });
+  const bank=await readBank(itauConfig,"itau",december,mock,today);
+  assert.equal(bank.cards[0].cycleAmounts[december],10500);
+  const r=buildAgenda([bank],bank.tx,[],december,today).find(r=>r.month===december);
+  assert.equal(r.estimated,true);assert.equal(r.date,"2026-12-24");assert.equal(r.cents,10500);
+});
+test("previsões exigem três meses consistentes e cedem ao lançamento bancário do mês",()=>{
+  const sample=(m,day,title,value,extra)=>t(m+title,"itau",value,{date:m+"-"+day,title,...extra});
+  const rows=["2026-09","2026-10","2026-11"].flatMap(m=>[
+    sample(m,"20","Adiantamento salarial",90000,{payroll:true}),sample(m,"15","Conta de internet",-9900,{recurringBill:true}),
+    sample(m,"10","Pix aleatório",-8400,{})]);
+  let plan=cashPlan(rows,december,"2026-12-01");
+  assert.deepEqual(plan.paydays,[{date:"2026-12-20",estimated:true},{date:"2027-01-20",estimated:true}]);
+  assert.deepEqual(plan.regularExpenses.map(r=>[r.date,r.cents]),[["2026-12-15",9900],["2027-01-15",9900]]);
+  rows.push(sample(december,"14","Conta de internet",-10200,{recurringBill:true,pending:true,scheduled:true}));
+  rows.push(sample(december,"18","Adiantamento salarial",88500,{payroll:true,pending:true,scheduled:true}));
+  plan=cashPlan(rows,december,"2026-12-01");
+  assert.equal(plan.regularExpenses.some(r=>r.date.startsWith(december)),false);
+  assert.deepEqual(plan.paydays.filter(p=>p.date.startsWith(december)),[{date:"2026-12-18",estimated:false}]);
+  assert.deepEqual(cashPlan(rows.slice(3),december,"2026-12-01").regularExpenses,[]);
+});
+test("cronograma mensal do contrato estima parcela PRICE com histórico estável e preserva valor desconhecido",async()=>{
+  const releases=["09","10","11"].map(m=>({installmentId:m,paidDate:"2026-"+m+"-28",paidAmount:150.5,currencyCode:"BRL",isOverParcelPayment:false}));
+  const loan={id:"contrato",productName:"Crédito pessoal",currencyCode:"BRL",installmentPeriodicity:"MONTHLY",amortizationScheduled:"PRICE",
+    firstInstallmentDueDate:"2026-02-28",dueDate:"2027-03-28",payments:{contractOutstandingBalance:450,releases},installments:{dueInstallments:3}};
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item")return {status:"UPDATED"};
+    return {results:u.pathname==="/loans"?[loan]:[]};
+  });
+  const read=async()=>{
+    const bank=await readBank(itauConfig,"itau",december,mock,today);
+    return buildAgenda([bank],bank.tx,[],december,today);
+  };
+  let entries=await read();assert.deepEqual(entries.map(r=>[r.date,r.cents]),[["2026-12-28",15050],["2027-01-28",15050]]);
+  loan.amortizationScheduled="SAC";entries=await read();assert.equal(entries[0].cents,null);
+  loan.payments.contractOutstandingBalance=0;assert.deepEqual(await read(),[]);
+});
+
+test("a baixa opcional de uma fatura automática é idempotente e respeita o dono da agenda",async()=>{
+  const {DatabaseSync}=require("node:sqlite");
+  const {drizzle}=require("drizzle-orm/sqlite-proxy");
+  const {resolve}=require("node:path");
+  const sqlite=new DatabaseSync(":memory:");
+  try {
+    sqlite.exec(fs.readFileSync(resolve(__dirname,"../drizzle/0000_sturdy_omega_flight.sql"),"utf8"));
+    const db=drizzle(async(sql,params,method)=>{
+      const stmt=sqlite.prepare(sql);
+      if(method==="run"){stmt.run(...params);return {rows:[]};}
+      return {rows:stmt.all(...params).map(row=>Object.values(row))};
+    });
+    let owner="fixture-a";
+    const filename=resolve(__dirname,"../app/api/carteira/route.ts");
+    const api=new Module(filename,module);
+    api.filename=filename;api.paths=Module._nodeModulePaths(__dirname);
+    const originalRequire=api.require.bind(api);
+    api.require=id=>{
+      if(id==="../../../db")return {getDb:()=>db};
+      if(id==="../../chatgpt-auth")return {getChatGPTUser:async()=>({userId:owner})};
+      return originalRequire(id);
+    };
+    Module._extensions[".ts"](api,filename);
+    const send=body=>api.exports.POST(new Request("https://app.invalid/api/carteira",{method:"POST",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}));
+    const record={id:"itau:bill:test",title:"Fatura",bank:"itau",kind:"cartao",date:"2026-12-24",cents:4000,paid:false};
+    assert.equal((await send({action:"confirm",record})).status,200);
+    assert.equal((await send({action:"confirm",record})).status,200);
+    const wallet=await (await api.exports.GET()).json();
+    assert.equal(wallet.due.length,1);assert.equal(wallet.due[0].paid,true);
+    owner="fixture-b";assert.deepEqual((await (await api.exports.GET()).json()).due,[]);
+    owner="fixture-a";assert.equal((await send({action:"paid",id:record.id,paid:false})).status,200);
+    assert.equal((await (await api.exports.GET()).json()).due[0].paid,false);
+  } finally {sqlite.close();}
+});
+
+test("o painel abre na visão de reserva com agenda automática sem cadastro prévio",()=>{
+  const React=require("react");
+  const Dashboard=require("../app/dashboard.tsx").default;
+  const html=require("react-dom/server").renderToStaticMarkup(React.createElement(Dashboard,{today:"2026-12-20"}));
+  assert.match(html,/Quanto reservar/);assert.match(html,/Fechamento em 15 dez/);assert.match(html,/24 dez/);
+  assert.doesNotMatch(html,/Conferir e adicionar/);
+});
+
+test("só uma conexão direta identificada usa saldo da fatura aberta como valor provisório",async()=>{
+  const read=async connector=>{
+    const mock=provider(u=>{
+      if(u.pathname==="/items/itau-item")return {status:"UPDATED",connector};
+      if(u.pathname==="/accounts")return {results:[{...simpleCard,creditData:{balanceDueDate:"2026-12-24",balanceCloseDate:"2026-12-15"}}]};
+      return {results:[]};
+    });
+    const bank=await readBank(itauConfig,"itau",december,mock,today);
+    return buildAgenda([bank],[],[],december,today).find(r=>r.month===december);
+  };
+  assert.equal((await read({isOpenFinance:true,name:"Itaú"})).cents,null);
+  assert.equal((await read({isOpenFinance:false,name:"Meu Pluggy"})).cents,null);
+  const direct=await read({isOpenFinance:false,name:"Itaú Cartões"});
+  assert.equal(direct.cents,120000);assert.equal(direct.estimated,true);
+});
+
+test("parcelamento 2 de 5 projeta apenas uma parcela para o próximo ciclo e cede à parcela ou fatura oficial",()=>{
+  const bank=emptyBank("itau","ok");
+  const card={...cardFixture(),cycleAmounts:{},invoices:[bill("dez","2026-12-24",30000)]};
+  const current=t("p2","itau",-10000,{cardId:"card",title:"Loja 02/05",rail:"card",billMonth:december,installment:{number:2,total:5}});
+  card.activity=[current];bank.cards=[card];
+  const next=()=>buildAgenda([bank],[],[],december,today).filter(r=>r.month==="2027-01");
+  assert.equal(next()[0].date,"2027-01-24");
+  assert.deepEqual(reserveTotals(next()),{informed:0,forecast:10000,unknown:0});
+  card.activity.push({...current,id:"p3",title:"Loja 03/05",billMonth:"2027-01",installment:{number:3,total:5}});
+  card.cycleAmounts["2027-01"]=9999;
+  assert.equal(next()[0].cents,9999);
+  card.invoices.push(bill("jan","2027-01-26",31200));
+  assert.deepEqual(reserveTotals(next()),{informed:31200,forecast:0,unknown:0});
 });

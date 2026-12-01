@@ -34,8 +34,10 @@ function CardCycle({card,month,currentMonth,expanded,invoices,activity}:{
   return <div className="card-cycle">
     <h3>Fatura de {monthName(month)}</h3>
     {bills.length>0 ? bills.map(b=><p className="cycle-total" key={b.id}>
-      <b>{money(b.cents)}</b> · Total informado · Vencimento em {showDate(b.date)}
+      <b>{money(b.cents)}</b> · Total informado · Vencimento em {showDate(b.date)}{b.closing && " · Fechamento em "+showDate(b.closing)}
+      {b.remaining===0 && " · Sem saldo a pagar"}{b.remaining!=null && b.remaining>0 && b.remaining!==b.cents && " · Saldo apurado "+money(b.remaining)}
     </p>) : <p className="fine">{due && (due.estimated ? "Vencimento estimado em " : "Vencimento informado em ")+showDate(due.date)+" · "}
+      {card.closing && card.due===due?.date && "Fechamento em "+showDate(card.closing)+" · "}
       {card.billsUnavailable ? "Consulta de faturas indisponível." : "Total da fatura ainda não informado."}
     </p>}
     {rows.length>0 ? (expanded ?

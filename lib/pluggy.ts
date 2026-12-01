@@ -1,4 +1,5 @@
-import { banks, cardTitle, emptyBank, moveMonth, validDate, type Bank, type BankData, type Bill, type Card, type Loan, type Tx } from "./finance";
+import {cashPlan} from "./bank-planning";
+import { banks, cardTitle, emptyBank, localDay, moveMonth, validDate, type Bank, type BankData, type Bill, type Card, type Loan, type Tx } from "./finance";
 
 export type FinanceEnv = {
   FINANCE_OWNER_EMAIL?: string;
@@ -13,11 +14,13 @@ export type FinanceEnv = {
   PLUGGY_MERCADOPAGO_LOANS_ITEM_ID?: string;
 };
 const itemNames = {infinitepay:"PLUGGY_INFINITEPAY_ITEM_ID",itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
-type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string;number?:string;creditData?:{creditLimit?:number;availableCreditLimit?:number;balanceDueDate?:string}};
+type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string;number?:string;creditData?:{creditLimit?:number;availableCreditLimit?:number;balanceDueDate?:string;balanceCloseDate?:string}};
 type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;operationType?:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string;billForecastDate?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
 type Person = {documentNumber?:{type?:string;value?:string}};
-type BillRow = {id:string;dueDate:string;totalAmount:number;totalAmountCurrencyCode:string};
-type LoanRow = {id:string;productName?:string;currencyCode?:string;payments?:{contractOutstandingBalance?:number};installments?:{dueInstallments?:number;balloonPayments?:{dueDate?:string;amount?:{value?:number;currencyCode?:string}}[]};dueDate?:string};
+type BillLine = {id?:string; amount?:number; currencyCode?:string; type?:string; additionalInfo?:string; paymentDate?:string};
+type BillRow = {id:string;dueDate:string;billClosingDate?:string;totalAmount:number;totalAmountCurrencyCode:string;
+  payments?:BillLine[];financeCharges?:BillLine[]};
+type LoanRow = {id:string;productName?:string;currencyCode?:string;firstInstallmentDueDate?:string;installmentPeriodicity?:string;amortizationScheduled?:string;payments?:{contractOutstandingBalance?:number;releases?:{isOverParcelPayment?:boolean;installmentId?:string;paidDate?:string;paidAmount?:number;currencyCode?:string}[]};installments?:{dueInstallments?:number;balloonPayments?:{dueDate?:string;amount?:{value?:number;currencyCode?:string}}[]};dueDate?:string};
 type ProductDetail = {warnings?: {code:string}[]; isUpdated?:boolean};
 type Item = {status?:string;consentExpiresAt?:string;error?:{code?:string};lastUpdatedAt?:string;
   products?:string[];connector?:{name?:string;products?:string[];isOpenFinance?:boolean};
@@ -74,7 +77,16 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const billMonth=forecast && /^\d{4}-(0[1-9]|1[0-2])$/.test(forecast) ? forecast : undefined;
   const loanPayment=!card && cents<0 && (!t.operationType || ["OPERACAO_CREDITO","OUTROS"].includes(t.operationType)) &&
     /^(?:parcela|pagamento|pgto|amortiza[çc][ãa]o)\s+(?:(?:de|do)\s+)?(?:empr[ée]stimo|financiamento)\b/i.test(t.description?.trim()??"");
-  return {cardId:card?account.id:undefined,installment,billMonth,loanPayment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
+  const title=t.description?.trim() ?? "";
+  const payroll=!card && cents>0 && (["FOLHA_PAGAMENTO","PORTABILIDADE_SALARIO"].includes(t.operationType ?? "") ||
+    /^(?:sal[áa]rio|adiantamento salarial|cr[ée]dito (?:de )?sal[áa]rio)(?:$|\s|[-·])/i.test(title));
+  const explicitBillDebit=t.operationType==="CARTAO" && /fatura/i.test(title) || /^(credit card payment|pagamento de fatura de cart[ãa]o)$/i.test(t.category ?? "");
+  const cardPayment=card ? t.operationType==="PAGAMENTO_FATURA" :
+    cents<0 && (explicitBillDebit || /^(?:(?:pgto|pagamento|d[ée]bito)\s+(?:(?:de|da)\s+)?)?fatura\s+(?:(?:do|de)\s+)?(?:cart[ãa]o|credicard|ita[uú]card|nubank|mastercard|visa)(?:$|\s|[-·])/i.test(title));
+  const recurringBill=!card && cents<0 && (t.operationType==="CONVENIO_ARRECADACAO" ||
+    /^(?:conta (?:de |da )?(?:luz|[áa]gua|internet|telefone|g[áa]s)|mensalidade|seguro|aluguel|condom[íi]nio)(?:$|\s|[-·])/i.test(title)) &&
+    !/^(?:pagamento|pgto|d[ée]bito|conv[eê]nio|conta)(?: de conv[eê]nio| de arrecada[çc][ãa]o)?$/i.test(title) && title.length>4;
+  return {payroll,cardPayment,recurringBill,cardAdjustment:card && ["ESTORNO","CASHBACK"].includes(t.operationType ?? ""),cardId:card?account.id:undefined,installment,billMonth,loanPayment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
     rail:card?"card":"bank",scheduled:!card && t.status==="PENDING",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
 }
@@ -148,22 +160,45 @@ function loanProductNotice(item:Item, hasContracts:boolean) {
     return "A conexão não inclui o produto Empréstimos. Confira o compartilhamento de operações de crédito.";
   return undefined;
 }
-function normalizeLoan(row:LoanRow, bank:Bank, month:string):Loan {
+function regularInstallments(row:LoanRow, month:string, today:string):NonNullable<Loan["projections"]> {
+  const first=calendarDate(row.firstInstallmentDueDate), end=calendarDate(row.dueDate);
+  const remaining=row.installments?.dueInstallments;
+  if (!first || !end || row.currencyCode!=="BRL" || row.installmentPeriodicity!=="MONTHLY" ||
+      !Number.isSafeInteger(remaining) || !remaining || remaining<1 || row.payments?.contractOutstandingBalance===0 ||
+      /consignado|financiamento (?:de |da )?fatura/i.test(row.productName ?? "")) return [];
+  const releases=(row.payments?.releases ?? []).filter(p=>p.isOverParcelPayment===false && p.installmentId &&
+    p.currencyCode==="BRL" && calendarDate(p.paidDate) && p.paidDate!.slice(0,10)<=today);
+  const amounts=[-3,-2,-1].map(n=>{
+    const cycle=moveMonth(today.slice(0,7),n);
+    const paid=releases.filter(p=>p.paidDate!.startsWith(cycle));
+    return paid.length===1 ? asCents(paid[0].paidAmount) : null;
+  });
+  const cents=row.amortizationScheduled==="PRICE" && amounts[0]!==null && amounts[0]>0 &&
+    amounts.every(n=>n===amounts[0]) ? amounts[0] : null;
+  return [month,moveMonth(month,1)].flatMap(cycle=>{
+    if (cycle<today.slice(0,7) || cycle>moveMonth(today.slice(0,7),1)) return [];
+    const lastDay=new Date(Date.parse(moveMonth(cycle,1)+"-01T00:00:00Z")-1).getUTCDate();
+    const date=cycle+"-"+String(Math.min(Number(first.slice(-2)),lastDay)).padStart(2,"0");
+    if (date<first || date<today || date>end || releases.some(p=>p.paidDate?.startsWith(cycle))) return [];
+    return [{date,cents}];
+  }).slice(0,remaining);
+}
+function normalizeLoan(row:LoanRow, bank:Bank, month:string, today:string):Loan {
   const title=row.productName?.trim() || "Contrato de crédito";
   const count=row.installments?.dueInstallments;
   return {
     id:bank+":loan:"+row.id, bank, title,
     balance:row.currencyCode==="BRL" ? asCents(row.payments?.contractOutstandingBalance) : null,
     installments:typeof count==="number" && Number.isSafeInteger(count) && count>=0 ? count : null,
-    end:calendarDate(row.dueDate),
-    installmentsDue:(row.installments?.balloonPayments ?? []).flatMap(payment => {
+    end:calendarDate(row.dueDate),projections:regularInstallments(row,month,today),
+    installmentsDue:(row.payments?.contractOutstandingBalance===0 ? [] : row.installments?.balloonPayments ?? []).flatMap(payment => {
       const date=calendarDate(payment.dueDate), cents=asCents(payment.amount?.value);
-      if (!date?.startsWith(month) || cents===null || cents<=0 || payment.amount?.currencyCode!=="BRL") return [];
+      if (!date || (date.slice(0,7)!==month && date.slice(0,7)!==moveMonth(month,1)) || cents===null || cents<=0 || payment.amount?.currencyCode!=="BRL") return [];
       return [{id:bank+":installment:"+row.id+":"+date+":"+cents,bank,title,date,cents}];
     })
   };
 }
-async function readLoans(client:Client, itemId:string, item:Item, month:string, data:BankData) {
+async function readLoans(client:Client, itemId:string, item:Item, month:string, data:BankData, today:string) {
   if (needsAuthorization(item)) {
     data.loanNotice="Revise a autorização da conexão de empréstimos no provedor.";
     return;
@@ -171,7 +206,7 @@ async function readLoans(client:Client, itemId:string, item:Item, month:string, 
   try {
     const rows = await client.list<LoanRow>("/loans",{itemId});
     const contracts = new Map(rows.filter(l => l.id).map(l => [l.id,l]));
-    data.loans = [...contracts.values()].map(l => normalizeLoan(l,data.bank,month));
+    data.loans = [...contracts.values()].map(l => normalizeLoan(l,data.bank,month,today));
     data.loanNotice = loanProductNotice(item,data.loans.length>0);
   } catch (error) {
     const denied = error instanceof ProviderError && [401,403].includes(error.status);
@@ -200,7 +235,36 @@ function dateWindow(firstMonth:string, lastMonth:string) {
   return {dateFrom:firstMonth+"-01T00:00:00.000Z",
     dateTo:new Date(Date.parse(moveMonth(lastMonth,1)+"-01T00:00:00.000Z")-1).toISOString()};
 }
-async function readAccounts(client:Client, itemId:string, item:Item, month:string, data:BankData, notes:Set<string>) {
+// In Open Finance, the payments that settle a statement are recorded in the following statement.
+function remainingFromNext(total:number, following:BillRow, today:string):number|null {
+  if (!Array.isArray(following.payments) || !Array.isArray(following.financeCharges)) return null;
+  function sum(lines:BillLine[], charges:boolean) {
+    let cents=0;
+    const seen=new Map<string,number>();
+    for (const entry of lines) {
+      if (charges && entry.type==="OTHER" && /^(saldo em atraso|juros de d[ií]vida encerrada)$/i.test(entry.additionalInfo?.trim() ?? "")) continue;
+      if (charges && !["LATE_PAYMENT_REMUNERATIVE_INTEREST","LATE_PAYMENT_FEE","LATE_PAYMENT_INTEREST","IOF"].includes(entry.type ?? "")) return null;
+      if (!charges) {
+        const date=calendarDate(entry.paymentDate);
+        if (!date || date>today) return null;
+      }
+      const value=asCents(entry.amount);
+      if (!entry.id || value===null || value<0 || entry.currencyCode!=="BRL") return null;
+      if (seen.has(entry.id)) {
+        if (seen.get(entry.id)!==value) return null;
+        continue;
+      }
+      seen.set(entry.id,value);
+      cents+=value;
+    }
+    return Number.isSafeInteger(cents) ? cents : null;
+  }
+  const paid=sum(following.payments,false), fees=sum(following.financeCharges,true);
+  if (paid===null || fees===null || !Number.isSafeInteger(total+fees)) return null;
+  return Math.max(0,total+fees-paid);
+}
+
+async function readAccounts(client:Client, itemId:string, item:Item, month:string, data:BankData, notes:Set<string>, today:string) {
   const bank=data.bank;
   data.asOf=calendarDate(item.lastUpdatedAt);
   if (item.status && item.status!=="UPDATED") notes.add("A instituição ainda não confirmou uma atualização completa.");
@@ -213,9 +277,12 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
 
   const previous=moveMonth(month,-1), next=moveMonth(month,1);
   const ledgerWindow=dateWindow(month,month), cardWindow=dateWindow(previous,next);
+  const current=today.slice(0,7);
+  const historyStart=month===current || month===moveMonth(current,1) ? moveMonth(current,-3) : month;
+  const cashWindow=dateWindow(historyStart,next);
   async function readAccount(account:AccountRow) {
     const isCard=account.subtype==="CREDIT_CARD";
-    const period=isCard ? cardWindow : ledgerWindow;
+    const period=isCard ? cardWindow : cashWindow;
     let tx:Tx[]=[];
     let transactionsUnavailable=false;
     try {
@@ -224,10 +291,10 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
       let rows:TransactionRow[];
       try {rows=await listTransactions(period);}
       catch (error) {
-        if (!isCard || !(error instanceof ProviderError) || ![400,422].includes(error.status)) throw error;
+        if (!(error instanceof ProviderError) || ![400,422].includes(error.status)) throw error;
         rows=await listTransactions(ledgerWindow);
         transactionsUnavailable=true;
-        notes.add("Um dos cartões aceitou apenas a consulta do mês selecionado.");
+        notes.add(isCard ? "Um dos cartões aceitou apenas a consulta do mês selecionado." : "Uma conta só retornou o mês selecionado. As previsões do período podem estar incompletas.");
       }
       const unique = new Map<string,Tx>();
       for (const raw of rows) {
@@ -242,20 +309,42 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
       transactionsUnavailable=true;
       notes.add("Extrato parcial. Uma das contas não devolveu as movimentações do período.");
     }
-    if (!isCard) return;
+    if (!isCard) {
+      (data.postedDebitIds ??= []).push(...tx.filter(t=>!t.pending && !t.internal && t.cents<0).map(t=>t.id));
+      const plan=cashPlan(tx,month,today);
+      (data.upcoming ??= []).push(...plan.upcoming);
+      (data.regularExpenses ??= []).push(...plan.regularExpenses);
+      (data.paydays ??= []).push(...plan.paydays);
+      return;
+    }
     const credit=account.creditData;
     const card:Card={id:account.id,bank,name:account.name || banks[bank].name,
       lastFour:String(account.number ?? "").trim().match(/\d{4}$/)?.[0] ?? "",
       balance:asCents(account.balance),limit:asCents(credit?.creditLimit),available:asCents(credit?.availableCreditLimit),
-      due:calendarDate(credit?.balanceDueDate),transactionsUnavailable};
+      due:calendarDate(credit?.balanceDueDate),closing:calendarDate(credit?.balanceCloseDate),transactionsUnavailable};
+    const direct=item.connector?.isOpenFinance===false && item.connector.name && !/meu\s*pluggy/i.test(item.connector.name);
+    if (direct && card.due && card.closing && card.closing<=card.due) card.openAmount=card.balance;
     const byId=new Map<string,Bill>();
     try {
       const bills=await client.list<BillRow>("/bills",{accountId:account.id});
+      const cycles=new Map<string,BillRow[]>();
+      for (const bill of new Map(bills.filter(b=>b.id).map(b=>[b.id,b])).values()) {
+        const date=calendarDate(bill.dueDate);
+        if (!date) continue;
+        const key=date.slice(0,7);
+        const group=cycles.get(key) ?? [];
+        group.push(bill);
+        cycles.set(key,group);
+      }
       for (const bill of bills) {
         const date=calendarDate(bill.dueDate), cents=asCents(bill.totalAmount);
         if (!bill.id || !date || cents===null || bill.totalAmountCurrencyCode!=="BRL") continue;
         const id=bank+":bill:"+bill.id;
-        byId.set(id,{id,bank,cardId:card.id,title:"Fatura · "+cardTitle(card),date,cents});
+        const period=date.slice(0,7);
+        const following=cycles.get(moveMonth(period,1));
+        const consecutive=cycles.get(period)?.length===1 && following?.length===1 && following[0].totalAmountCurrencyCode==="BRL";
+        const remaining=cents<=0 ? 0 : consecutive ? remainingFromNext(cents,following[0],today) : null;
+        byId.set(id,{id,bank,cardId:card.id,closing:calendarDate(bill.billClosingDate),remaining,title:"Fatura · "+cardTitle(card),date,cents});
       }
     } catch {
       card.billsUnavailable=true;
@@ -272,9 +361,18 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
     }
     card.invoices=[...byId.values()].filter(b=>b.date.slice(0,7)>=previous && b.date.slice(0,7)<=next)
       .sort((a,b)=>a.date.localeCompare(b.date));
+    // A purchase without a forecast can only be dated from the boundaries of a known cycle.
+    const priorClosing=card.due && [...byId.values()].find(b=>b.date.startsWith(moveMonth(card.due!.slice(0,7),-1)))?.closing;
+    card.cycleAmounts={};
     for (const row of tx) {
       const invoice=row.billId && byId.get(row.billId);
       if (invoice) row.billMonth=invoice.date.slice(0,7);
+      if (!row.billMonth && !row.billId && card.due && card.closing && priorClosing &&
+          priorClosing<row.date && row.date<=card.closing && card.closing<=card.due &&
+          (row.installment?.number ?? 1)===1) row.billMonth=card.due.slice(0,7);
+      if (row.billMonth && !row.billId && !row.cardPayment && (row.cents<0 || row.cardAdjustment)) {
+        card.cycleAmounts[row.billMonth]=(card.cycleAmounts[row.billMonth] ?? 0)-row.cents;
+      }
     }
     card.activity=tx.filter(t=>t.cents<0)
       .sort((a,b)=>a.date.localeCompare(b.date) || a.title.localeCompare(b.title,"pt-BR"));
@@ -285,7 +383,7 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
   data.cards.sort((a,b)=>a.name.localeCompare(b.name,"pt-BR") || a.id.localeCompare(b.id));
 }
 
-export async function readBank(env:FinanceEnv, bank:Bank, month:string, transport:typeof fetch=fetch):Promise<BankData> {
+export async function readBank(env:FinanceEnv, bank:Bank, month:string, transport:typeof fetch=fetch,today:string=localDay()):Promise<BankData> {
   const itemId=itemFor(env,bank), loansId=loanItemFor(env,bank);
   if ((!itemId && !loansId) || !hasCredentials(env)) return emptyBank(bank);
   const data=emptyBank(bank,itemId ? "ok" : "missing");
@@ -304,7 +402,7 @@ export async function readBank(env:FinanceEnv, bank:Bank, month:string, transpor
             notes.add("Revise ou renove a autorização desta conta no Meu Pluggy.");
             return;
           }
-          await readAccounts(client,itemId,item,month,data,notes);
+          await readAccounts(client,itemId,item,month,data,notes,today);
         } catch (error) {
           data.state="error";
           notes.add(connectionError(error));
@@ -312,7 +410,7 @@ export async function readBank(env:FinanceEnv, bank:Bank, month:string, transpor
       })(),
       (async () => {
         if (!loanItem || !loansId) return;
-        try {await readLoans(client,loansId,await loanItem,month,data);}
+        try {await readLoans(client,loansId,await loanItem,month,data,today);}
         catch {data.loanNotice="Não foi possível consultar a conexão de empréstimos.";}
       })()
     ]);

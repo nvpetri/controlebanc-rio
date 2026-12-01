@@ -38,7 +38,13 @@ Quando o segredo está ausente, o painel consulta os contratos pelo item princip
 
 ## Agenda com dados do banco
 
-Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e parcelas de empréstimo com data e valor informados para o mês selecionado. Ao escolher uma fatura, confira o valor em aberto. Para vincular um compromisso manual, selecione o lançamento existente da mesma instituição. Uma única coincidência de data e valor já vem selecionada para confirmação. O vínculo preserva a descrição, o valor e a data cadastrados e identifica o compromisso pelo ID bancário nas consultas seguintes.
+Ao abrir **Minhas contas**, a agenda reúne as faturas emitidas, débitos bancários agendados e parcelas que a instituição informou com data e valor. **Quanto reservar** agrupa por dia e banco, com valores informados e previstos. No mês atual, a reserva vai de hoje até a véspera do próximo recebimento identificado. Sem essa data, vai até o fim do mês. Em outros meses, mostra o mês selecionado.
+
+O painel usa créditos de folha já agendados ou estima o dia pelo histórico de três meses. Contas domésticas identificadas e parcelas de empréstimo com três débitos regulares do mesmo valor podem gerar uma previsão. Contratos mensais com início, fim e parcelas restantes também permitem projetar a data. Nos contratos PRICE, três pagamentos regulares de mesmo valor podem informar a estimativa da parcela. O app consulta novamente ao voltar para o painel após 15 minutos e durante o uso. A atualização na instituição acompanha a frequência da conexão Pluggy.
+
+O fechamento e o vencimento aparecem quando o emissor fornece essas datas. Antes da emissão, compras com competência identificada podem formar uma estimativa da fatura. Uma compra parcelada identificada pode projetar a parcela do ciclo seguinte até que o banco envie o lançamento. A emissão substitui a previsão. O app mostra os itens que ainda aguardam data ou valor. Os pagamentos e encargos identificados no ciclo seguinte do cartão permitem conciliar a fatura anterior. Vencimentos passados sem confirmação de pagamento ficam em **Datas anteriores**.
+
+**Adicionar avulso** permite incluir um compromisso particular. Os cadastros e baixas existentes continuam na agenda. Coincidências inequívocas de banco, tipo, data e valor (e descrição para contas comuns) aparecem uma vez. **Vincular vencimento já cadastrado** atende itens que precisem de uma associação explícita.
 
 ## Leitura dos valores
 
@@ -46,8 +52,7 @@ Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e 
 - O fluxo soma entradas e saídas efetivadas nas contas. Compras no crédito e transações pendentes aparecem no extrato. O pagamento da fatura entra no fluxo como débito bancário.
 - Na Agenda, cada cartão consulta lançamentos do mês anterior até o fim do mês seguinte. O identificador da fatura tem prioridade sobre o mês previsto pela Pluggy. Compras sem identificação de ciclo ficam agrupadas pela data do lançamento. O total oficial só aparece quando o banco informa a fatura. A estimativa de vencimento usa o dia informado para a fatura do mês anterior, limitado ao último dia do mês selecionado.
 - A identificação de transferências próprias usa, quando disponíveis, dados de titularidade, categoria explícita ou a mesma referência nas duas pontas com valores opostos. Uma movimentação também pode ser reclassificada no extrato. Quando as duas pontas vierem sem identificação, marque ambas.
-- A agenda mostra compromissos cadastrados, com baixa manual. Uma fatura bancária pode ser incluída após conferência do valor em aberto. O total apresentado pelo emissor pode incluir valores que já foram pagos. O aplicativo não estima parcelas a partir do valor total ou do vencimento final do empréstimo.
-- O Meu Pluggy depende dos produtos que cada instituição fornece. Boletos ainda não pagos não são descobertos automaticamente por DDA. Cadastre contas domésticas e parcelas cujo cronograma não foi disponibilizado na agenda.
+- O Meu Pluggy depende dos produtos que cada instituição fornece. Boletos ainda não pagos não são descobertos automaticamente por DDA. Somente dados compartilhados e previsões identificadas entram no planejamento.
 - A agenda e as reclassificações pessoais ficam no D1 por usuário. A demonstração usa armazenamento local. A API lê saldos e extratos no servidor e entrega apenas os campos de exibição às telas. Não há iniciação de pagamentos.
 
 ## Desenvolvimento
