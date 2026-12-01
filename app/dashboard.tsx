@@ -69,6 +69,7 @@ export default function Dashboard({today}:{today:string}) {
   const [live,setLive]=useState<{key:string;data:BankData[]}|null>(null),[rev,setRev]=useState(0),[walletError,setWalletError]=useState("");
   const [query,setQuery]=useState(""),[ledgerFilter,setLedgerFilter]=useState("all"),[agendaFilter,setAgendaFilter]=useState("month");
   const [editing,setEditing]=useState<Due|null>(null),[saving,setSaving]=useState(false),[error,setError]=useState(""),[toast,setToast]=useState("");
+  const [needsSignIn,setNeedsSignIn]=useState(false);
   const demoKey="contas-em-dia:demo:v1:"+current;
   useEffect(()=>{
     try{
@@ -79,8 +80,9 @@ export default function Dashboard({today}:{today:string}) {
   },[demoKey]);
   useEffect(()=>{
     if(mode!=="personal")return;
-    const controller=new AbortController();setWalletReady(false);setWalletError("");
+    const controller=new AbortController();setWalletReady(false);setWalletError("");setNeedsSignIn(false);
     fetch("/api/carteira",{signal:controller.signal,cache:"no-store"}).then(async r=>{
+      if(!controller.signal.aborted) setNeedsSignIn(r.status===401);
       const body=await r.json() as WalletState & {error?:string};if(!r.ok)throw new Error(body.error||"Falha ao ler sua agenda.");return body as WalletState;
     }).then(w=>{if(!controller.signal.aborted){setWallet(w);setWalletReady(true);}}).catch(e=>{if(!controller.signal.aborted)setWalletError(e.message);});
     return ()=>controller.abort();
@@ -149,7 +151,7 @@ export default function Dashboard({today}:{today:string}) {
     {tab!=="Conexões"?<div className="controls"><BankSelect value={filter} change={setFilter}/><div className="month-select"><button aria-label="Mês anterior" onClick={()=>setMonth(m=>moveMonth(m,-1))}><ChevronLeft size={16}/></button><span>{monthName(month)}</span><button aria-label="Próximo mês" onClick={()=>setMonth(m=>moveMonth(m,1))}><ChevronRight size={16}/></button></div></div>:<button className="outline" onClick={()=>{changeMode("personal");setRev(n=>n+1);}}><RefreshCw size={16}/>Consultar conexões</button>}</div>
     {mode==="personal" && !loaded && <p className="notice" role="status">Consultando os bancos…</p>}
     {incomplete && tab!=="Conexões" && <div className="notice"><span>{sourceOk?"Cobertura parcial. Os totais usam os dados disponíveis.":"As contas bancárias ainda não forneceram dados para o painel."}</span><button className="text-button" onClick={()=>go("Conexões")}>Ver conexões</button></div>}
-    {walletError && mode==="personal" && <div className="warn" role="alert">{walletError} <button className="text-button" onClick={()=>setRev(n=>n+1)}>Tentar novamente</button></div>}
+    {walletError && mode==="personal" && <div className="warn" role="alert">{walletError} {needsSignIn ? <a className="text-button" href="/signin-with-chatgpt?return_to=/">Entrar na minha conta</a> : <button className="text-button" onClick={()=>setRev(n=>n+1)}>Tentar novamente</button>}</div>}
     {error && !editing && <p className="warn" role="alert">{error}</p>}
     {tab==="Visão geral" && <>
       <div className="top-grid"><section className="balance-panel">
