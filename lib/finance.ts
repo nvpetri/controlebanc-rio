@@ -17,7 +17,9 @@ export type Loan = {id: string; title: string; bank: Bank; balance: number | nul
 export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null;
   closing?:string|null; openAmount?:number|null; cycleAmounts?:Record<string,number>; activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
 export type Payday = {date:string; estimated:boolean};
-export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:Bill[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
+export const personalLoanNotice = "O conector pessoal MeuPluggy não disponibiliza contratos de empréstimo.";
+export type LoanPayment = Pick<Tx,"id"|"title"|"date"|"cents">;
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; previousLoanPayments?:LoanPayment[]; loanStatementPartial?:boolean; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:(Bill & {evidenceIds?:string[]})[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 export function localDay(now = new Date()) {

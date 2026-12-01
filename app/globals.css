@@ -123,3 +123,9 @@ summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}
 .plan-day li span:last-child{flex-shrink:0}
 .plan-attention{color:#ffda83;margin-top:10px}
 @media(max-width:500px){.plan-total{text-align:left}.pay-plan .panel-head{align-items:flex-start}.plan-day li{gap:8px}}
+
+.loan-coverage{background:#242831;border:1px solid var(--line);border-radius:10px;padding:14px 16px;line-height:1.5;margin:8px 0 12px}
+.loan-coverage small{display:block;color:var(--muted);margin-top:4px}
+.loan-coverage details{margin-top:8px}
+.loan-coverage summary{cursor:pointer;color:var(--green)}
+.loan-coverage details p{margin-top:6px}

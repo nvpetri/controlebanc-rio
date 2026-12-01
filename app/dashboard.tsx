@@ -169,7 +169,7 @@ export default function Dashboard({today:initialToday}:{today:string}) {
   const {incoming,outgoing}=cashTotals(allTx);
   const selectedSaved=w.due.filter(d=>filter==="all"||d.bank===filter);
   const planTx=classify(data.flatMap(d=>[...d.tx,...(d.upcoming ?? [])]),w.overrides).filter(t=>filter==="all"||t.bank===filter);
-  const due=buildAgenda(selected,planTx,selectedSaved,month,today);
+  const due=buildAgenda(selected,planTx,selectedSaved,month,today,w.overrides);
   const inMonth=due.filter(x=>x.month===month), open=inMonth.filter(x=>!x.paid && !x.verify);
   const late=due.filter(x=>!x.paid && x.date && x.date<today);
   const agenda=agendaFilter==="late"?late:agendaFilter==="all"?due:inMonth;
@@ -223,7 +223,7 @@ export default function Dashboard({today:initialToday}:{today:string}) {
       <div className="chips">{[["month","No mês"],["late","Datas anteriores"],["all","Todos disponíveis"]].map(([id,label])=><button key={id} aria-pressed={agendaFilter===id} onClick={()=>setAgendaFilter(id)}>{label}</button>)}</div><AgendaList rows={agenda} today={today} full save={save} edit={x=>{setError("");setEditing(x);}} saving={saving||!canEdit}/></section>
       {suggestions.length>0 && <button className="text-button" onClick={()=>{setError("");setPicking(true);}}>Vincular vencimento já cadastrado</button>}
       <CreditCards data={selected} month={month} currentMonth={current} expanded/>
-      {mode==="personal" && <div className="secondary"><LoanContracts data={selected} loading={!loaded} canEdit={canEdit} onInstallment={loan=>{
+      {mode==="personal" && <div className="secondary"><LoanContracts data={selected} entries={inMonth} transactions={allTx} overrides={w.overrides} loading={!loaded} canEdit={canEdit} onInstallment={loan=>{
           setError("");
           setEditing({id:crypto.randomUUID(),bank:loan.bank,title:loan.title,kind:"emprestimo",
             date:month===current?today:month+"-01",cents:0,paid:false});

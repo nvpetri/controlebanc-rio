@@ -1,5 +1,6 @@
+import {isLoanDebit, loanStatementTitle} from "./loan-payments";
 import {cashPlan} from "./bank-planning";
-import { banks, cardTitle, emptyBank, localDay, moveMonth, validDate, type Bank, type BankData, type Bill, type Card, type Loan, type Tx } from "./finance";
+import { banks, cardTitle, emptyBank, personalLoanNotice, localDay, moveMonth, validDate, type Bank, type BankData, type Bill, type Card, type Loan, type Tx } from "./finance";
 
 export type FinanceEnv = {
   FINANCE_OWNER_EMAIL?: string;
@@ -10,12 +11,15 @@ export type FinanceEnv = {
   PLUGGY_NUBANK_ITEM_ID?: string;
   PLUGGY_PICPAY_ITEM_ID?: string;
   PLUGGY_MERCADOPAGO_ITEM_ID?: string;
+  PLUGGY_ITAU_LOANS_ITEM_ID?: string;
+  PLUGGY_PICPAY_LOANS_ITEM_ID?: string;
+  PLUGGY_INFINITEPAY_LOANS_ITEM_ID?: string;
   PLUGGY_NUBANK_LOANS_ITEM_ID?: string;
   PLUGGY_MERCADOPAGO_LOANS_ITEM_ID?: string;
 };
 const itemNames = {infinitepay:"PLUGGY_INFINITEPAY_ITEM_ID",itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
 type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string;number?:string;creditData?:{creditLimit?:number;availableCreditLimit?:number;balanceDueDate?:string;balanceCloseDate?:string}};
-type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;operationType?:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string;billForecastDate?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
+type TransactionRow = {id:string;description?:string;descriptionRaw?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;operationType?:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string;billForecastDate?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
 type Person = {documentNumber?:{type?:string;value?:string}};
 type BillLine = {id?:string; amount?:number; currencyCode?:string; type?:string; additionalInfo?:string; paymentDate?:string};
 type BillRow = {id:string;dueDate:string;billClosingDate?:string;totalAmount:number;totalAmountCurrencyCode:string;
@@ -28,9 +32,8 @@ type Item = {status?:string;consentExpiresAt?:string;error?:{code?:string};lastU
 type Page<T> = {results:T[];page?:number;totalPages?:number;next?:string|null};
 export function itemFor(env:FinanceEnv, bank:Bank) {return env[itemNames[bank]]?.trim();}
 export function loanItemFor(env:FinanceEnv, bank:Bank) {
-  if(bank==="nubank") return env.PLUGGY_NUBANK_LOANS_ITEM_ID?.trim() || itemFor(env,bank);
-  if(bank==="mercadopago") return env.PLUGGY_MERCADOPAGO_LOANS_ITEM_ID?.trim() || itemFor(env,bank);
-  return itemFor(env,bank);
+  const key=`PLUGGY_${bank.toUpperCase() as Uppercase<Bank>}_LOANS_ITEM_ID` as const;
+  return env[key]?.trim() || itemFor(env,bank);
 }
 export function hasCredentials(env:FinanceEnv) {return Boolean(env.PLUGGY_CLIENT_ID && env.PLUGGY_CLIENT_SECRET);}
 export function ownsIntegration(env:FinanceEnv,email:string) {
@@ -75,9 +78,9 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const installment=typeof number==="number" && typeof total==="number" && Number.isSafeInteger(number) && Number.isSafeInteger(total) && number>=1 && number<=total && total>1 && cents<0 ? {number,total} : undefined;
   const forecast=meta?.billForecastDate;
   const billMonth=forecast && /^\d{4}-(0[1-9]|1[0-2])$/.test(forecast) ? forecast : undefined;
-  const loanPayment=!card && cents<0 && (!t.operationType || ["OPERACAO_CREDITO","OUTROS"].includes(t.operationType)) &&
-    /^(?:parcela|pagamento|pgto|amortiza[çc][ãa]o)\s+(?:(?:de|do)\s+)?(?:empr[ée]stimo|financiamento)\b/i.test(t.description?.trim()??"");
-  const title=t.description?.trim() ?? "";
+  const loanPayment=account.type==="BANK" && cents<0 && isLoanDebit(t);
+  const description=t.description?.trim() || t.descriptionRaw?.trim() || "";
+  const title=loanPayment ? loanStatementTitle(description,t.descriptionRaw) : description;
   const payroll=!card && cents>0 && (["FOLHA_PAGAMENTO","PORTABILIDADE_SALARIO"].includes(t.operationType ?? "") ||
     /^(?:sal[áa]rio|adiantamento salarial|cr[ée]dito (?:de )?sal[áa]rio)(?:$|\s|[-·])/i.test(title));
   const explicitBillDebit=t.operationType==="CARTAO" && /fatura/i.test(title) || /^(credit card payment|pagamento de fatura de cart[ãa]o)$/i.test(t.category ?? "");
@@ -86,7 +89,7 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const recurringBill=!card && cents<0 && (t.operationType==="CONVENIO_ARRECADACAO" ||
     /^(?:conta (?:de |da )?(?:luz|[áa]gua|internet|telefone|g[áa]s)|mensalidade|seguro|aluguel|condom[íi]nio)(?:$|\s|[-·])/i.test(title)) &&
     !/^(?:pagamento|pgto|d[ée]bito|conv[eê]nio|conta)(?: de conv[eê]nio| de arrecada[çc][ãa]o)?$/i.test(title) && title.length>4;
-  return {payroll,cardPayment,recurringBill,cardAdjustment:card && ["ESTORNO","CASHBACK"].includes(t.operationType ?? ""),cardId:card?account.id:undefined,installment,billMonth,loanPayment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
+  return {payroll,cardPayment,recurringBill,cardAdjustment:card && ["ESTORNO","CASHBACK"].includes(t.operationType ?? ""),cardId:card?account.id:undefined,installment,billMonth,loanPayment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:title||"Movimentação",date:day,cents,
     rail:card?"card":"bank",scheduled:!card && t.status==="PENDING",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
 }
@@ -154,7 +157,7 @@ function loanProductNotice(item:Item, hasContracts:boolean) {
   const products = item.connector?.products;
   const personal = /meu\s*pluggy/i.test(item.connector?.name ?? "");
   if ((products || personal) && !products?.includes("LOANS"))
-    return personal ? "O conector pessoal MeuPluggy não disponibiliza contratos de empréstimo."
+    return personal ? personalLoanNotice
       : "Este conector não disponibiliza contratos de empréstimo.";
   if (item.products && !item.products.includes("LOANS"))
     return "A conexão não inclui o produto Empréstimos. Confira o compartilhamento de operações de crédito.";
@@ -310,7 +313,11 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
       notes.add("Extrato parcial. Uma das contas não devolveu as movimentações do período.");
     }
     if (!isCard) {
+      if (transactionsUnavailable || item.statusDetail?.transactions?.isUpdated===false) data.loanStatementPartial=true;
       (data.postedDebitIds ??= []).push(...tx.filter(t=>!t.pending && !t.internal && t.cents<0).map(t=>t.id));
+      const previousPayments=tx.filter(t=>t.loanPayment && !t.internal && !t.pending && t.date<month+"-01" && t.date<=today)
+        .sort((a,b)=>b.date.localeCompare(a.date) || a.id.localeCompare(b.id)).slice(0,3);
+      (data.previousLoanPayments ??= []).push(...previousPayments.map(({id,date,title,cents})=>({id,date,title,cents})));
       const plan=cashPlan(tx,month,today);
       (data.upcoming ??= []).push(...plan.upcoming);
       (data.regularExpenses ??= []).push(...plan.regularExpenses);
@@ -419,6 +426,8 @@ export async function readBank(env:FinanceEnv, bank:Bank, month:string, transpor
   }
   data.tx=Array.from(new Map(data.tx.map(x=>[x.id,x])).values());
   data.bills=Array.from(new Map(data.bills.map(x=>[x.id,x])).values()).sort((a,b)=>a.date.localeCompare(b.date));
+  if (data.previousLoanPayments) data.previousLoanPayments=data.previousLoanPayments
+    .sort((a,b)=>b.date.localeCompare(a.date) || a.id.localeCompare(b.id)).slice(0,3);
   data.warnings=[...notes];
   return data;
 }

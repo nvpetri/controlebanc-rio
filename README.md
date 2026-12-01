@@ -23,16 +23,19 @@ Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank, Me
 
 [Guia oficial de acesso pessoal](https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use) · [Cobertura por instituição](https://docs.pluggy.ai/pt/docs/open-finance/overview)
 
-### Contratos do Nubank e do Mercado Pago
+### Empréstimos e parcelas
 
-A aplicação consulta `/loans` por instituição. A Pluggy lista o conector pessoal **MeuPluggy** sem cobertura para contratos. Para uma aplicação Pluggy com acesso a conectores regulados, uma conexão do Nubank ou do Mercado Pago autorizada para operações de crédito pode fornecer esses dados. O item deve pertencer à mesma aplicação das credenciais do servidor.
+A aplicação consulta `/loans` por instituição. A Pluggy lista o conector pessoal **MeuPluggy** sem cobertura para contratos. Para uma aplicação Pluggy com acesso a conectores regulados, uma conexão que ofereça o produto Empréstimos (LOANS) e tenha o consentimento para operações de crédito pode fornecer o contrato. O item deve pertencer à mesma aplicação das credenciais do servidor.
 
 | Segredo opcional do servidor | Uso |
 |---|---|
+| PLUGGY_ITAU_LOANS_ITEM_ID | Conexão do Itaú exclusiva para a consulta de contratos |
+| PLUGGY_PICPAY_LOANS_ITEM_ID | Conexão do PicPay exclusiva para a consulta de contratos |
+| PLUGGY_INFINITEPAY_LOANS_ITEM_ID | Conexão da InfinitePay exclusiva para a consulta de contratos |
 | PLUGGY_NUBANK_LOANS_ITEM_ID | Conexão do Nubank exclusiva para a consulta de contratos |
 | PLUGGY_MERCADOPAGO_LOANS_ITEM_ID | Conexão do Mercado Pago exclusiva para a consulta de contratos |
 
-Quando o segredo está ausente, o painel consulta os contratos pelo item principal do banco. A Agenda mostra os contratos recebidos, eventuais pendências de autorização e débitos de parcela identificados no extrato. Um débito isolado não fornece o saldo devedor ou o cronograma do contrato.
+Quando o segredo está ausente, o painel consulta os contratos pelo item principal do banco. A Agenda mostra os contratos recebidos, eventuais pendências de autorização e débitos de parcela identificados no extrato. O bloco **Empréstimos e parcelas** mostra as parcelas da agenda e os débitos identificados pela categoria ou descrição bancária. Quando o histórico estiver disponível, ele também exibe até três débitos anteriores ao mês selecionado por banco. Dois débitos mensais, de mesmo valor e com numeração consecutiva explícita, permitem estimar a próxima parcela até o fim da sequência. Para descrições sem numeração, a previsão exige três meses consistentes. Saldo devedor e prazo final vêm do contrato.
 
 [Cobertura do MeuPluggy](https://docs.pluggy.ai/en/docs/connections/connectors-coverage) · [Cobertura dos conectores regulados](https://docs.pluggy.ai/en/docs/open-finance/institutions-coverage)
 

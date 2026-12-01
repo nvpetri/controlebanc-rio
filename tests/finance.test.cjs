@@ -5,9 +5,9 @@ const Module = require("node:module");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const ts = require("typescript");
-Module._extensions[".ts"] = (mod, filename) => {
+Module._extensions[".ts"] = Module._extensions[".tsx"] = (mod, filename) => {
   const { outputText } = ts.transpileModule(fs.readFileSync(filename,"utf8"),{
-    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}
   });
   mod._compile(outputText, filename);
 };
@@ -186,7 +186,7 @@ test("vencimento estimado respeita o mês, o ano bissexto e um vencimento explí
   assert.equal(cardDueForMonth(sample,"2028-02","2028-03"),null);
 });
 test("o item de crédito adicional importa contratos sem alterar as contas do item principal",async()=>{
-  for(const bank of ["nubank","mercadopago"]) {
+  for(const bank of require("../lib/finance.ts").bankIds) {
     const requested=[], code=bank.toUpperCase();
     const config={PLUGGY_CLIENT_ID:"app",PLUGGY_CLIENT_SECRET:"fixture",
       ["PLUGGY_"+code+"_ITEM_ID"]:"personal",["PLUGGY_"+code+"_LOANS_ITEM_ID"]:"credito"};
@@ -278,12 +278,6 @@ test("a indisponibilidade da conta principal não encobre contratos de outra con
 test("a Agenda destaca a fatura do mês e identifica previsão, compras sem ciclo e próximo mês",()=>{
   const React=require("react");
   const {renderToStaticMarkup}=require("react-dom/server");
-  Module._extensions[".tsx"]=(mod,filename)=>{
-    const result=ts.transpileModule(fs.readFileSync(filename,"utf8"),{
-      compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}
-    });
-    mod._compile(result.outputText,filename);
-  };
   const {CreditCards}=require("../app/credit-cards.tsx");
   const {emptyBank}=require("../lib/finance.ts");
   const bank=emptyBank("itau","ok");
@@ -517,4 +511,113 @@ test("parcelamento 2 de 5 projeta apenas uma parcela para o próximo ciclo e ced
   assert.equal(next()[0].cents,9999);
   card.invoices.push(bill("jan","2027-01-26",31200));
   assert.deepEqual(reserveTotals(next()),{informed:31200,forecast:0,unknown:0});
+});
+
+test("o extrato pessoal antecipa parcelas numeradas e o lançamento do mês substitui a previsão",async()=>{
+  const start="2026-12-01";
+  function payment(id, date, number, extra={}) {
+    return {id,date,type:"DEBIT",amount:135.80,status:"POSTED",description:"Débito automático",
+      descriptionRaw:"Crédito pessoal contrato A - Prestacao "+number+"/12",...extra};
+  }
+  const rows=[payment("outubro","2026-10-12","09"),payment("novembro","2026-11-12","10")];
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item") return {status:"UPDATED",connector:{name:"MeuPluggy",products:["ACCOUNTS","TRANSACTIONS"]}};
+    if(u.pathname==="/accounts") return {results:[bankAccount]};
+    if(u.pathname==="/v2/transactions") return {results:rows};
+    if(u.pathname==="/loans") return {results:[]};
+  });
+  const read=()=>readBank(itauConfig,"itau",december,mock,start);
+  const agenda=(b,overrides={})=>buildAgenda([b],[...b.tx,...b.upcoming],[],december,start,overrides);
+  let b=await read();
+  assert.deepEqual(b.tx,[]);
+  assert.deepEqual(b.loans,[]);
+  assert.deepEqual(b.previousLoanPayments.map(r=>r.date),["2026-11-12","2026-10-12"]);
+  assert.deepEqual(Object.keys(b.previousLoanPayments[0]).sort(),["cents","date","id","title"]);
+  assert.deepEqual(agenda(b).map(r=>[r.date,r.cents,r.source]),[
+    ["2026-12-12",13580,"forecast"],["2027-01-12",13580,"forecast"]]);
+  assert.match(agenda(b)[0].title,/Parcela 11 de 12/);
+  assert.match(agenda(b)[1].title,/Parcela 12 de 12/);
+  assert.match(agenda(b)[0].note,/duas parcelas/);
+  assert.deepEqual(agenda(b,{[b.previousLoanPayments[0].id]:true}),[]);
+
+  rows.push(payment("dezembro","2026-12-14","11",{status:"PENDING"}));
+  b=await read();
+  assert.deepEqual(agenda(b).map(r=>[r.date,r.source]),[["2026-12-14","scheduled"],["2027-01-12","forecast"]]);
+  assert.deepEqual(reserveTotals(agenda(b).filter(r=>r.month===december)),{informed:13580,forecast:0,unknown:0});
+  rows[2].status="POSTED";
+  b=await readBank(itauConfig,"itau",december,mock,"2026-12-15");
+  assert.deepEqual(agenda(b).map(r=>r.month),["2027-01"]);
+});
+
+test("previsão de empréstimo respeita o fim, a sequência, o valor, a identidade e o dia das parcelas",()=>{
+  const row=(m,n,extra={})=>t(m+n,"itau",-17850,{date:"2026-"+m+"-15",
+    title:"Financiamento A · Parcela "+n+" de 12",loanPayment:true,...extra});
+  const project=rows=>cashPlan(rows,december,"2026-12-01").regularExpenses.map(r=>r.date);
+  assert.deepEqual(project([row("10",10),row("11",11)]),["2026-12-15"]);
+  assert.deepEqual(project([row("10",11),row("11",12)]),[]);
+  for(const rows of [[row("11",7)],[row("10",5),row("11",7)],
+    [row("10",6),row("11",7,{cents:-17851})],[row("10",6),row("11",7,{date:"2026-11-25"})],
+    [row("10",6),row("11",7,{title:"Financiamento B · Parcela 7 de 12"})],
+    [row("10",6),row("11",7),row("11",8)],[row("10",6),row("11",7,{internal:true})],
+    ["09","10","11"].map(m=>row(m,1,{title:"Débito automático"}))]) assert.deepEqual(project(rows),[]);
+  const unnumbered=["09","10","11"].map(m=>row(m,1,{title:"Pagamento de empréstimo A"}));
+  assert.deepEqual(project(unnumbered.slice(1)),[]);
+  assert.deepEqual(project(unnumbered),["2026-12-15","2027-01-15"]);
+  const recent=[row("11",1),row("12",2)];
+  assert.deepEqual(project(recent),[]);
+  const afterDebit=cashPlan(recent,december,"2026-12-20").regularExpenses;
+  assert.deepEqual(afterDebit.map(r=>[r.date,r.title]),[["2027-01-15","Financiamento A · Parcela 3 de 12"]]);
+});
+
+test("categorias específicas identificam débitos de empréstimo e excluem juros, liberações, Pix e cartão",()=>{
+  const input={id:"x",date:"2026-12-10",description:"Parcela",amount:10,type:"DEBIT",status:"POSTED"};
+  const loan=(more,account=bankAccount)=>normalizeTx({...input,...more},"itau",account).loanPayment;
+  assert.equal(loan({category:"Financiamento de veículos",operationType:"BOLETO"}),true);
+  assert.equal(loan({category:"Real Estate Financing"}),true);
+  assert.equal(loan({description:"PAGTO EMPRÉSTIMO",operationType:"OUTROS"}),true);
+  for(const more of [{category:"Loans and Financing"},{category:"Interest charged",description:"PAGTO EMPRÉSTIMO"},
+    {category:"Loans",descriptionRaw:"Estorno débito empréstimo"},{category:"Loans",description:"Liberação do empréstimo"},
+    {category:"Loans",type:"CREDIT"},{category:"Loans",operationType:"PIX"},{description:"Parcela de compras"}]) assert.equal(loan(more),false);
+  assert.equal(loan({category:"Loans"},simpleCard),false);
+});
+
+test("parcela oficial substitui apenas a previsão compatível no mesmo dia",()=>{
+  const bank=emptyBank("itau","ok"), date="2026-12-15";
+  bank.loans=[{id:"itau:loan:A",bank:"itau",title:"Contrato A",balance:50000,installments:3,end:null,
+    installmentsDue:[{id:"itau:installment:A",bank:"itau",title:"Contrato A",cents:10000,date}]}];
+  bank.regularExpenses=[10000,23000].map(cents=>({id:"historico-"+cents,kind:"emprestimo",bank:"itau",
+    title:"Pagamento "+cents,date,cents,evidenceIds:["out","nov"]}));
+  const entries=buildAgenda([bank],[],[],december,"2026-12-01");
+  assert.deepEqual(reserveTotals(entries),{informed:10000,forecast:23000,unknown:0});
+});
+
+test("a tela reúne as cinco instituições em um aviso e mostra histórico, previsão e pendência de autorização",()=>{
+  const React=require("react"), {renderToStaticMarkup}=require("react-dom/server");
+  const {bankIds,personalLoanNotice}=require("../lib/finance.ts");
+  const {LoanContracts}=require("../app/loan-contracts.tsx");
+  const data=bankIds.map(bank=>({...emptyBank(bank,"ok"),loanNotice:personalLoanNotice}));
+  const bank=data[0];
+  bank.previousLoanPayments=[{id:"parcela-passada",date:"2026-11-10",title:"Financiamento anterior",cents:-12500}];
+  const forecast={id:"prev",bank:bank.bank,kind:"emprestimo",title:"Crédito pessoal · Parcela 3 de 6",
+    month:december,date:"2026-12-10",cents:12500,source:"forecast",note:"Previsão por duas parcelas mensais consecutivas",paid:false,estimated:true};
+  const render=(entries=[],other={})=>renderToStaticMarkup(React.createElement(LoanContracts,{
+    data,entries,transactions:[],overrides:{},loading:false,canEdit:true,onInstallment:()=>{},...other}));
+  let html=render();
+  assert.equal((html.match(/sem os contratos de empréstimo/g)||[]).length,1);
+  assert.match(html,/Itaú · Nubank · PicPay · InfinitePay · Mercado Pago/);
+  assert.match(html,/10\/11\/2026 · Efetivado/);
+  assert.doesNotMatch(html,/Saldo devedor|Nova parcela|Nenhuma parcela identificada/);
+  assert.match(render([forecast]),/Previsão por duas parcelas/);
+  assert.match(render([],{overrides:{"parcela-passada":true}}),/Nenhuma parcela identificada/);
+  const pending=t("id-agendado",bank.bank,-6500,{title:"Financiamento futuro",date:"2026-12-11",pending:true,scheduled:true,loanPayment:true});
+  const entries=buildAgenda(data,[pending],[],december,"2026-12-01");
+  html=render(entries,{transactions:[pending]});
+  assert.equal((html.match(/Financiamento futuro/g)||[]).length,1);
+  assert.match(html,/Débito já agendado no banco/);
+  data[1].loanNotice="Há contrato aguardando autorização no aplicativo do banco.";
+  assert.match(render(),/Há contrato aguardando autorização/);
+  assert.doesNotMatch(render([],{loading:true}),/Nenhuma parcela|O Meu Pluggy/);
+  const unavailable=render([],{data:bankIds.map(id=>emptyBank(id,"error"))});
+  assert.equal((unavailable.match(/A consulta do extrato está indisponível/g)||[]).length,1);
+  assert.doesNotMatch(unavailable,/Nenhuma parcela/);
 });

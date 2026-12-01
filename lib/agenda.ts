@@ -46,7 +46,7 @@ function installmentForecastCents(activity:Tx[],month:string) {
   return cents;
 }
 
-export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], month:string, today:string):AgendaEntry[] {
+export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], month:string, today:string, overrides:Record<string,boolean>={}):AgendaEntry[] {
   const next=moveMonth(month,1), current=today.slice(0,7);
   const entries=new Map<string,AgendaEntry>();
   for (const bank of banks) {
@@ -113,12 +113,17 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
           estimated:true,paid:false,source:"forecast",note:p.cents===null ? "Data prevista pelo contrato · valor a confirmar" : "Previsão pelo contrato e parcelas anteriores"});
       }
     }
-    for (const b of bank.regularExpenses ?? []) {
+    const expenses=(bank.regularExpenses ?? []).filter(b=>!b.evidenceIds?.some(id=>overrides[id]));
+    const contractRows=[...entries.values()].filter(e=>e.bank===bank.bank && e.kind==="emprestimo" &&
+      (e.source==="loan" || e.source==="forecast" && e.id.startsWith(bank.bank+":loan:")));
+    const sameInstallment=(expense:Bill, row:AgendaEntry)=>expense.kind==="emprestimo" && row.date===expense.date &&
+      (row.cents===null ? fold(row.title)===fold(expense.title) : row.cents===expense.cents);
+    for (const b of expenses) {
       const kind=b.kind ?? "conta";
-      const reported=kind==="emprestimo" && [...entries.values()].some(e=>e.bank===b.bank && e.kind===kind &&
-        (e.source==="loan" || e.id.includes(":loan:")) && e.date===b.date);
+      const candidates=contractRows.filter(e=>sameInstallment(b,e));
+      const reported=candidates.length===1 && expenses.filter(other=>sameInstallment(other,candidates[0])).length===1;
       if (!reported) entries.set(b.id,{...b,month:b.date.slice(0,7),kind,source:"forecast",
-        estimated:true,paid:false,note:"Previsão por três pagamentos mensais"});
+        estimated:true,paid:false,note:b.evidenceIds?.length===2 ? "Previsão por duas parcelas mensais consecutivas" : "Previsão por três pagamentos mensais"});
     }
   }
 
