@@ -1,0 +1,86 @@
+export const banks = {
+  itau: {name: "Itaú", mark: "itaú", color: "#a9430a", bg: "#fff0dd"},
+  nubank: {name: "Nubank", mark: "nu", color: "#6b31a0", bg: "#f0e5fa"},
+  picpay: {name: "PicPay", mark: "P", color: "#087048", bg: "#dff5e8"},
+  mercadopago: {name: "Mercado Pago", mark: "mp", color: "#056786", bg: "#daf3fb"},
+} as const;
+export type Bank = keyof typeof banks;
+export const bankIds = Object.keys(banks) as Bank[];
+export const isBank = (v: unknown): v is Bank => typeof v === "string" && Object.hasOwn(banks, v);
+export const kinds = {conta: "Conta", cartao: "Fatura de cartão", emprestimo: "Parcela de empréstimo"} as const;
+export type Kind = keyof typeof kinds;
+export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; internal: boolean; ref?: string};
+export type Bill = {id: string; title: string; bank: Bank; date: string; cents: number};
+export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null};
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; bills: Bill[]; loans: Loan[]; warnings: string[]; asOf: string | null};
+export type Mode = "demo" | "personal";
+export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+export function localDay(now = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+}
+export function validDate(s: unknown): s is string {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s+"T12:00:00Z");
+  return Number.isFinite(+d) && d.toISOString().slice(0,10) === s;
+}
+export function moveMonth(m: string, n: number) {
+  const d = new Date(m+"-15T12:00:00Z"); d.setUTCMonth(d.getUTCMonth()+n);
+  return d.toISOString().slice(0,7);
+}
+export const monthName = (m: string) => new Intl.DateTimeFormat("pt-BR",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(m+"-15T12:00:00Z"));
+export const showDate = (v: string) => new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"short",timeZone:"UTC"}).format(new Date(v+"T12:00:00Z")).replace(" de "," ");
+export function emptyBank(bank: Bank, state: BankData["state"]="missing", warnings: string[]=[]): BankData {
+  return {bank,state,balance:null,tx:[],bills:[],loans:[],warnings,asOf:null};
+}
+export function validateDue(d: unknown): d is Due {
+  if (!d || typeof d !== "object") return false;
+  const x = d as Due;
+  return typeof x.id==="string" && /^[a-zA-Z0-9:_-]{1,150}$/.test(x.id) && isBank(x.bank) &&
+    Object.hasOwn(kinds,x.kind) && typeof x.title==="string" && x.title.trim().length>0 && x.title.trim().length<=90 &&
+    validDate(x.date) && Number.isSafeInteger(x.cents) && x.cents>0 && x.cents<=999999999999 && typeof x.paid==="boolean";
+}
+export function classify(txs: Tx[], overrides: Record<string, boolean>) {
+  const refs = new Map<string,Tx[]>();
+  for (const t of txs) if (t.ref && t.rail==="bank" && !t.pending) {
+    const group = refs.get(t.ref) ?? []; group.push(t); refs.set(t.ref,group);
+  }
+  const paired = new Set<string>();
+  for (const group of refs.values()) {
+    if (group.length!==2) continue;
+    const [a,b] = group;
+    if (a.bank!==b.bank && a.cents!==0 && a.cents===-b.cents) {paired.add(a.id);paired.add(b.id);}
+  }
+  return txs.map(t => ({...t,internal:overrides[t.id] ?? (t.internal || paired.has(t.id))}));
+}
+export function cashTotals(txs: Tx[]) {
+  let incoming=0, outgoing=0;
+  for (const t of txs) {
+    if(t.rail!=="bank" || t.pending || t.internal) continue;
+    if(t.cents>0) incoming+=t.cents; else outgoing-=t.cents;
+  }
+  return {incoming,outgoing};
+}
+export function sampleData(month: string, today: string) {
+  const current = today.slice(0,7);
+  const latest = month === current ? Number(today.slice(-2)) : 26;
+  const date = (d: number) => month+"-"+String(d).padStart(2,"0");
+  const base: Record<Bank,number> = {itau:323040,nubank:160000,picpay:98565,mercadopago:60230};
+  const amounts: [Bank,string,number,number,("bank"|"card")?,boolean?,boolean?][] = [
+    ["itau","Salário",350000,0],["picpay","Supermercado", -18460,0],
+    ["nubank","Farmácia", -8680,1,"card"],["mercadopago","Venda recebida",28600,1],
+    ["itau","Pix para minha conta Nubank",-35000,2,"bank",true],
+    ["nubank","Pix da minha conta Itaú",35000,2,"bank",true],["nubank","Pagamento de fatura",-36580,3],
+    ["itau","Transporte",-3640,4],["mercadopago","Cafeteria",-2490,4],
+  ];
+  const rows = month > current ? [] : amounts.map(([bank,title,cents,back,rail="bank",internal=false,pending=false],i): Tx => ({
+    id:"demo:"+month+":"+i,bank,title,cents,rail,internal,pending,date:date(Math.max(1,latest-back)),
+  }));
+  const data=bankIds.map(bank=>({...emptyBank(bank,"ok"),balance:base[bank],asOf:today,tx:rows.filter(t=>t.bank===bank)}));
+  const due: Due[] = [
+    {id:"demo-internet-"+current,title:"Internet residencial",bank:"picpay",kind:"conta",cents:11990,date:current+"-05",paid:false},
+    {id:"demo-fatura-"+current,title:"Fatura Nubank",bank:"nubank",kind:"cartao",cents:64570,date:current+"-10",paid:false},
+    {id:"demo-credito-"+current,title:"Crédito pessoal · parcela 4 de 12",bank:"itau",kind:"emprestimo",cents:47000,date:current+"-15",paid:false},
+  ];
+  return {data,due};
+}
