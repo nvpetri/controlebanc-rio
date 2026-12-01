@@ -38,7 +38,11 @@ Quando o segredo está ausente, o painel consulta os contratos pelo item princip
 
 ## Agenda com dados do banco
 
-Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e parcelas de empréstimo com data e valor informados para o mês selecionado. Ao escolher uma fatura, confira o valor em aberto. Para vincular um compromisso manual, selecione o lançamento existente da mesma instituição. Uma única coincidência de data e valor já vem selecionada para confirmação. O vínculo preserva a descrição, o valor e a data cadastrados e identifica o compromisso pelo ID bancário nas consultas seguintes.
+Ao abrir **Minhas contas**, a agenda reúne faturas, débitos já agendados e parcelas com data e valor informados. O painel **Quanto separar para pagar** mostra as contas de hoje até a véspera do próximo salário ou adiantamento identificado, incluindo os vencimentos do mês seguinte quando necessário. Cada banco tem um subtotal e o detalhe por data. O seletor permite consultar um dia de recebimento futuro. Quando falta a próxima data de recebimento, o painel cobre até o fim do mês.
+
+O app procura salários, adiantamentos, débitos de empréstimos e contas recorrentes em até três meses de histórico anterior. Pelo menos duas ocorrências em meses consecutivos, com datas e valores compatíveis, permitem projetar a próxima movimentação. A data de um débito passado serve como estimativa de quando separar o dinheiro. Um agendamento ou lançamento efetivo substitui a previsão correspondente. A instituição precisa identificar o recebimento ou fornecer uma descrição reconhecível.
+
+O cartão entra uma vez por fatura. Enquanto o emissor fornece apenas compras atribuídas ao ciclo, a agenda identifica o valor parcial. Compras sem ciclo ou contas sem vencimento aparecem entre os dados a confirmar. A agenda exibe fechamento e vencimento separadamente, sinalizando as datas estimadas. O extrato mensal continua limitado ao mês selecionado.
 
 ## Leitura dos valores
 
@@ -46,8 +50,8 @@ Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e 
 - O fluxo soma entradas e saídas efetivadas nas contas. Compras no crédito e transações pendentes aparecem no extrato. O pagamento da fatura entra no fluxo como débito bancário.
 - Na Agenda, cada cartão consulta lançamentos do mês anterior até o fim do mês seguinte. O identificador da fatura tem prioridade sobre o mês previsto pela Pluggy. Compras sem identificação de ciclo ficam agrupadas pela data do lançamento. O total oficial só aparece quando o banco informa a fatura. A estimativa de vencimento usa o dia informado para a fatura do mês anterior, limitado ao último dia do mês selecionado.
 - A identificação de transferências próprias usa, quando disponíveis, dados de titularidade, categoria explícita ou a mesma referência nas duas pontas com valores opostos. Uma movimentação também pode ser reclassificada no extrato. Quando as duas pontas vierem sem identificação, marque ambas.
-- A agenda mostra compromissos cadastrados, com baixa manual. Uma fatura bancária pode ser incluída após conferência do valor em aberto. O total apresentado pelo emissor pode incluir valores que já foram pagos. O aplicativo não estima parcelas a partir do valor total ou do vencimento final do empréstimo.
-- O Meu Pluggy depende dos produtos que cada instituição fornece. Boletos ainda não pagos não são descobertos automaticamente por DDA. Cadastre contas domésticas e parcelas cujo cronograma não foi disponibilizado na agenda.
+- A agenda reconhece pagamentos registrados pelo banco quando identifica a fatura ou parcela correspondente. Um vencimento bancário que passou sem comprovação de baixa fica em **Pagamento a confirmar**. Cadastros anteriores continuam na agenda. **Já paguei**, **Conta avulsa** e o vínculo de um cadastro existente são opcionais.
+- A cobertura depende de cada conexão. Um boleto avulso que ainda não apareceu no banco, no extrato ou no histórico fica fora da previsão. O aplicativo não divide o saldo devedor pelo número de parcelas para inventar um cronograma.
 - A agenda e as reclassificações pessoais ficam no D1 por usuário. A demonstração usa armazenamento local. A API lê saldos e extratos no servidor e entrega apenas os campos de exibição às telas. Não há iniciação de pagamentos.
 
 ## Desenvolvimento

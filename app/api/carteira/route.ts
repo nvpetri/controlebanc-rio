@@ -28,9 +28,16 @@ export async function POST(request:Request) {
   const owner=user.userId;
   try {
     const db=getDb();
-    if(["save","edit","import","link"].includes(String(body.action)) && validateDue(body.record)) {
+    if(["save","edit","import","link","settle"].includes(String(body.action)) && validateDue(body.record)) {
       const {id,bank,title,kind,date,cents}=body.record;
       const fields={bank,title:title.trim(),kind,date,cents};
+      if(body.action==="settle") {
+        if(!bankSourceId(id,bank) || !body.record.paid) return reply({error:"Vencimento bancário inválido."},400);
+        await db.insert(compromissos).values({owner,id,...fields,paid:true}).onConflictDoUpdate({
+          target:[compromissos.owner,compromissos.id],set:{paid:true}
+        });
+        return reply({ok:true});
+      }
       if(body.action==="link") {
         const target=body.target;
         if(typeof target!=="string" || target.includes(":") || !bankSourceId(id,bank)) return reply({error:"Vínculo inválido."},400);

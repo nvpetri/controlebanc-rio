@@ -1,5 +1,5 @@
 import {BankMark} from "./bank-mark";
-import {cardDueForMonth, cardTitle, money, monthName, moveMonth, showDate, type BankData, type Bill, type Card, type Tx} from "../lib/finance";
+import {cardClosingForMonth, cardDueForMonth, cardTitle, money, monthName, moveMonth, showDate, type BankData, type Bill, type Card, type Tx} from "../lib/finance";
 
 function CardPurchases({rows}: {rows: Tx[]}) {
   return <ul className="card-purchases">{rows.map(row => {
@@ -10,6 +10,7 @@ function CardPurchases({rows}: {rows: Tx[]}) {
       <div className="purchase-line"><span>{row.title}</span><b>{money(-row.cents)}</b></div>
       <small>{showDate(row.date)} · {row.pending ? "Pendente" : "Lançada"}
         {row.billId && " · Vinculada à fatura pelo banco"}
+        {row.cycleEstimated && " · Ciclo previsto pelo fechamento"}
         {plan && " · Parcela "+plan.number+" de "+plan.total}
       </small>
       {remaining>0 && Number.isSafeInteger(estimate) &&
@@ -31,10 +32,12 @@ function CardCycle({card,month,currentMonth,expanded,invoices,activity}:{
   const bills=invoices.filter(b=>b.date.startsWith(month));
   const rows=activity.filter(t=>t.billMonth===month);
   const due=cardDueForMonth(card,month,currentMonth);
+  const closing=cardClosingForMonth(card,month);
   return <div className="card-cycle">
     <h3>Fatura de {monthName(month)}</h3>
+    {closing && <p className="fine">Fechamento {closing.estimated?"previsto ":""}em {showDate(closing.date)}</p>}
     {bills.length>0 ? bills.map(b=><p className="cycle-total" key={b.id}>
-      <b>{money(b.cents)}</b> · Total informado · Vencimento em {showDate(b.date)}
+      <b>{money(b.cents)}</b> · Total informado · Vencimento em {showDate(b.date)}{b.settled && " · Paga"}
     </p>) : <p className="fine">{due && (due.estimated ? "Vencimento estimado em " : "Vencimento informado em ")+showDate(due.date)+" · "}
       {card.billsUnavailable ? "Consulta de faturas indisponível." : "Total da fatura ainda não informado."}
     </p>}

@@ -12,8 +12,8 @@ export default function SuggestionPicker({suggestions,saved,loading,busy,error,c
   const available=suggestions.filter(s=>!saved.some(d=>d.id===s.id));
   return <dialog className="dialog picker" ref={dialog} aria-labelledby="suggestion-title"
     onCancel={e=>{e.preventDefault();if(!busy)close();}}>
-    <div className="panel-head"><h2 id="suggestion-title">Novo vencimento</h2><button disabled={busy} onClick={close}>Fechar</button></div>
-    <p className="fine">Compromissos informados pelo banco no mês selecionado. Vincular mantém os dados do seu vencimento cadastrado.</p>
+    <div className="panel-head"><h2 id="suggestion-title">Vincular cadastro existente</h2><button disabled={busy} onClick={close}>Fechar</button></div>
+    <p className="fine">Esses compromissos já aparecem na agenda. Vincule um cadastro anterior para conservar a descrição e o valor que você ajustou.</p>
     {error && <p className="warn" role="alert">{error}</p>}
     {loading && <p role="status">Consultando os bancos…</p>}
     {!loading && !available.length && <p className="empty">Nenhum novo compromisso disponível para os filtros atuais.</p>}
@@ -29,7 +29,7 @@ export default function SuggestionPicker({suggestions,saved,loading,busy,error,c
           <option value="">Criar novo vencimento</option>{options.map(d=><option value={d.id} key={d.id}>{d.title} · {d.date.split("-").reverse().join("/")} · {money(d.cents)}</option>)}
         </select></label>}
         <button className="primary" disabled={busy} onClick={()=>target?link(s,target):add(s)}>
-          {target?"Vincular ao selecionado":s.kind==="cartao"?"Conferir e adicionar":"Adicionar à agenda"}</button>
+          {target?"Vincular ao selecionado":s.kind==="cartao"?"Ajustar valor":"Salvar uma cópia vinculada"}</button>
       </section>;
     })}
     <button className="quiet" disabled={busy} onClick={manual}>Cadastrar manualmente</button>

@@ -109,3 +109,27 @@ summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}
 .purchase-line span{overflow-wrap:anywhere;min-width:0}
 .purchase-line b{white-space:nowrap;font-weight:580}
 .card-purchases small{display:block;color:var(--muted);margin-top:3px}
+.payday-plan,.calendar-panel{margin-block-end:22px}
+.top-grid+.payday-plan{margin-top:20px}
+.payday-choice{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:.9rem}
+.payday-choice select{border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:8px;max-width:100%}
+.reserve-total{display:flex;flex-wrap:wrap;gap:8px 15px;align-items:baseline}
+.reserve-total strong{font-size:clamp(1.7rem,3vw,2.4rem);line-height:1.25;color:#ffda83}
+.reserve-total span,.reserve-bank small{color:var(--muted)}
+.payday-plan .forecast-note{color:#ffda83}
+.reserve-bank{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.reserve-bank summary,.reserve-bank summary>span,.reserve-bank li{display:flex;align-items:center;gap:10px}
+.reserve-bank summary,.reserve-bank li{justify-content:space-between}
+.reserve-bank summary{cursor:pointer;font-weight:600;list-style:none}
+.reserve-bank summary::-webkit-details-marker{display:none}
+.reserve-bank summary>b:after{display:inline-block;content:"⌄";margin-left:8px;color:var(--muted)}
+.reserve-bank[open] summary>b:after{transform:rotate(180deg)}
+.reserve-bank ul{list-style:none;padding:0;margin:8px 0 0}
+.reserve-bank li{align-items:baseline;padding:5px 0;line-height:1.45}
+.reserve-bank li span{min-width:0;overflow-wrap:anywhere}
+.reserve-bank li strong{flex-shrink:0;font-weight:540}
+.reserve-bank small{display:block;font-size:.875rem}
+.plan-gaps{margin-top:12px;color:#ffda83}
+.plan-gaps summary{cursor:pointer}
+.plan-gaps ul{padding-inline-start:20px;margin:6px 0 0;font-size:.94rem;line-height:1.55}
+@media(max-width:560px){.payday-choice{flex-wrap:wrap}.reserve-bank li{gap:8px}}

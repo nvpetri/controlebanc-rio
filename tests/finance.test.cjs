@@ -63,8 +63,8 @@ test("páginas de extrato são reunidas e deduplicadas, e o saldo do cartão fic
         const a=u.searchParams.get("accountId");
         if(a==="card")return Response.json({results:[tx("compra",67.5,{type:"DEBIT"})],next:null});
         if(a==="savings")return Response.json({results:[],next:null});
-        assert.equal(u.searchParams.get("dateFrom"),"2026-12-01T00:00:00.000Z");
-        assert.equal(u.searchParams.get("dateTo"),"2026-12-31T23:59:59.999Z");
+        assert.equal(u.searchParams.get("dateFrom"),"2026-09-01T00:00:00.000Z");
+        assert.equal(u.searchParams.get("dateTo"),"2027-01-31T23:59:59.999Z");
         return u.searchParams.has("after")? Response.json({results:[tx("a",180),tx("b",-67.5)],next:null}):Response.json({results:[tx("a",180)],next:"?accountId=checking&after=nextPage"});
       }
       case "/bills":return Response.json({results:[{id:"f",dueDate:"2026-12-13",totalAmount:67.5,totalAmountCurrencyCode:"BRL"}]});
@@ -163,7 +163,7 @@ test("cada banco busca até o mês seguinte sem misturar ciclos, extrato e suges
     const data=await readBank({...itauConfig,[key]:"item"},bank,"2026-12",client);
     assert.equal(data.state,"ok");
     assert.deepEqual(windows.cartao,["2026-11-01T00:00:00.000Z","2027-01-31T23:59:59.999Z"]);
-    assert.deepEqual(windows.conta,["2026-12-01T00:00:00.000Z","2026-12-31T23:59:59.999Z"]);
+    assert.deepEqual(windows.conta,["2026-09-01T00:00:00.000Z","2027-01-31T23:59:59.999Z"]);
     assert.equal(data.cards.length,1);
     const card=data.cards[0];
     assert.deepEqual(card.activity.filter(t=>t.billMonth==="2026-12").map(t=>t.title),["antes","vinculada","posterior"]);
@@ -306,4 +306,151 @@ test("a Agenda destaca a fatura do mês e identifica previsão, compras sem cicl
   html=render();
   assert.match(html,/Total informado · Vencimento em 21 dez/);
   assert.doesNotMatch(html,/Vencimento estimado em 23 dez/);
+});
+
+const {buildAgenda, reserveWindow, planningGaps}=require("../lib/agenda.ts");
+const {emptyBank}=require("../lib/finance.ts");
+const scheduled=(bank,id,date,cents,more={})=>t(id,bank,cents,{title:id,date,scheduled:true,pending:true,...more});
+const cycle=(bank,id,date,cents,more={})=>({id:bank+":bill:"+id,bank,cardId:"card",title:"Fatura "+bank,date,cents,...more});
+test("no dia do salário a reserva lista banco e vencimento até a véspera do próximo recebimento, inclusive na virada do ano",()=>{
+  const nu=emptyBank("nubank","ok"), itau=emptyBank("itau","ok"), mp=emptyBank("mercadopago","ok");
+  nu.bills=[cycle("nubank","dec","2026-12-24",64000,{closing:"2026-12-15"})];
+  itau.planningTx=[
+    t("sal","itau",220000,{title:"Salário",salary:true,date:"2026-12-20"}),
+    scheduled("itau","proximo","2027-01-05",180000,{salary:true}),
+    scheduled("itau","debito","2026-12-24",-64000,{title:"Pagamento de fatura Nubank",billPayment:true}),
+    scheduled("itau","internet","2026-12-26",-10000),
+    scheduled("itau","aluguel","2027-01-05",-86000),
+    scheduled("itau","pix","2026-12-22",-30000,{internal:true})
+  ];
+  mp.loans=[{id:"mp:l",title:"Crédito",bank:"mercadopago",balance:120000,installments:4,end:null,
+    installmentsDue:[{id:"mercadopago:installment:1",bank:"mercadopago",title:"Parcela do crédito",date:"2027-01-02",cents:30000}]}];
+  const plan=buildAgenda([nu,itau,mp],[],{},"2026-12","2026-12-20");
+  const reserve=reserveWindow(plan.entries,plan.income,"2026-12-20","2026-12-20");
+  assert.equal(reserve.total,104000);assert.equal(reserve.end,"2027-01-04");
+  assert.equal(reserve.next.date,"2027-01-05");assert.equal(reserve.rows.length,3);
+  assert.deepEqual(reserve.rows.map(r=>[r.date,r.debitBank??r.bank]),[
+    ["2026-12-24","itau"],["2026-12-26","itau"],["2027-01-02","mercadopago"]]);
+  assert.equal(reserve.rows[0].closing.date,"2026-12-15");
+});
+test("sem contratos o histórico reconhece salário, adiantamento e empréstimo, evita Pix e respeita a última parcela",()=>{
+  const bank=emptyBank("itau","ok"); bank.planningTx=[];
+  for(const [m,n] of [["10",1],["11",2]]) {
+    for(const [id,d,amount,more] of [
+      ["sal","05",250000,{title:"Folha de pagamento",salary:true}],
+      ["vale","20",105000,{title:"Folha de pagamento",salary:true}],
+      ["loan","13",-38000,{title:"Parcela de empréstimo "+n+"/8",loanPayment:true}],
+      ["final","16",-7900,{title:"Financiamento moto parcela "+(n+6)+"/8",loanPayment:true}],
+      ["own","25",-11000,{title:"Aluguel",internal:true}],["pix","18",-5000,{title:"Pix enviado"}]
+    ]) bank.planningTx.push(t(id+m,"itau",amount,{date:"2026-"+m+"-"+d,...more}));
+  }
+  let plan=buildAgenda([bank],[],{},"2026-12","2026-12-01");
+  assert.deepEqual(plan.income.filter(i=>i.date.startsWith("2026-12")).map(i=>[i.date,i.state]),[["2026-12-05","forecast"],["2026-12-20","forecast"]]);
+  assert.deepEqual(plan.entries.filter(e=>e.date.startsWith("2026-12")).map(e=>[e.title,e.date,e.cents,e.source]),
+    [["Parcela de empréstimo 3/8","2026-12-13",38000,"history"]]);
+  bank.planningTx.push(scheduled("itau","nova","2026-12-14",-38100,{title:"Parcela de empréstimo 3/8",loanPayment:true}));
+  plan=buildAgenda([bank],[],{},"2026-12","2026-12-01");
+  assert.deepEqual(plan.entries.filter(e=>e.date.startsWith("2026-12")).map(e=>[e.source,e.cents]),[["scheduled",38100]]);
+  bank.planningTx.at(-1).pending=false;
+  plan=buildAgenda([bank],[],{},"2026-12","2026-12-15");
+  assert.equal(plan.entries.find(e=>e.date==="2026-12-14").paid,true);
+  assert.equal(reserveWindow(plan.entries,plan.income,"2026-12-15","2026-12-15").total,0);
+});
+test("a fatura parcial vira total oficial uma única vez, com vencimento e fechamento distintos",()=>{
+  const bank=emptyBank("nubank","ok");
+  const card={id:"card",bank:"nubank",name:"Gold",lastFour:"0001",due:"2026-11-24",closing:"2026-11-15",
+    invoices:[],cycleCents:{"2026-12":18570},activity:[],balance:280000};
+  bank.cards=[card];
+  const build=()=>buildAgenda([bank],[],{},"2026-12","2026-12-01").entries.filter(e=>e.date.startsWith("2026-12"));
+  assert.deepEqual(build().map(e=>[e.date,e.cents,e.source,e.closing]),[["2026-12-24",18570,"cycle",{date:"2026-12-15",estimated:true}]]);
+  card.invoices=[cycle("nubank","dec","2026-12-23",32500,{closing:"2026-12-14"})];
+  bank.bills=[...card.invoices];
+  assert.deepEqual(build().map(e=>[e.date,e.cents,e.source,e.closing]),[["2026-12-23",32500,"invoice",{date:"2026-12-14",estimated:false}]]);
+  card.invoices=[];bank.bills=[];card.cycleCents={};card.due=null;
+  card.activity=[t("avulsa","nubank",-9900,{rail:"card",date:"2026-12-03",pending:true})];
+  assert.equal(build().length,0);
+  assert.match(planningGaps([bank],"2026-12","2026-12-03").join(" "),/vencimento ainda sem data.*compra sem ciclo definido/);
+  card.due="2026-12-23";
+  assert.equal(build()[0].cents,null);
+  assert.equal(reserveWindow(build(),[],"2026-12-01","2026-12-01").unknown,1);
+});
+test("baixa parcial comprovada e débito agendado do restante entram uma só vez na reserva",()=>{
+  const nu=emptyBank("nubank","ok");
+  const bill=cycle("nubank","dec","2026-12-24",60000,{closing:"2026-12-15"});
+  nu.bills=[bill];
+  nu.planningTx=[
+    t("credit","nubank",30000,{rail:"card",cardId:"card",date:"2026-12-17",billPayment:true}),
+    t("debit","nubank",-30000,{date:"2026-12-17",billPayment:true}),
+    scheduled("nubank","agendado","2026-12-24",-30000,{title:"Pagamento da fatura",billPayment:true})
+  ];
+  const plan=buildAgenda([nu],[],{},"2026-12","2026-12-20");
+  assert.equal(plan.entries.length,1);assert.equal(plan.entries[0].cents,30000);assert.equal(plan.entries[0].paid,false);
+  assert.equal(plan.entries[0].originalCents,60000);
+  assert.equal(reserveWindow(plan.entries,[],"2026-12-20","2026-12-20").total,30000);
+});
+test("cadastros e baixas anteriores sobrevivem à sincronização e dados ambíguos não liquidam duas faturas",()=>{
+  const itau=emptyBank("itau","ok");
+  const bill=cycle("itau","a","2026-12-24",80000);
+  const saved={id:"antiga",kind:"cartao",bank:"itau",title:"Meu cartão",date:bill.date,cents:bill.cents,paid:true};
+  itau.bills=[bill];
+  let plan=buildAgenda([itau],[saved],{},"2026-12","2026-12-20");
+  assert.equal(plan.entries.length,1);assert.equal(plan.entries[0].paid,true);assert.equal(plan.entries[0].savedId,saved.id);
+  itau.bills.push({...bill,id:"itau:bill:b",cardId:"other"});
+  itau.planningTx=[t("pagamento","itau",-80000,{date:"2026-12-23",billPayment:true})];
+  plan=buildAgenda([itau],[],{},"2026-12","2026-12-24");
+  assert.equal(plan.entries.filter(e=>e.paid).length,0);
+});
+test("pagamentos no ciclo seguinte quitam a fatura anterior da mesma conta e as compras do ciclo aberto consideram estornos",async()=>{
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item")return {status:"UPDATED"};
+    if(u.pathname==="/accounts")return {results:[{...simpleCard,creditData:{balanceDueDate:"2026-12-24",balanceCloseDate:"2026-12-15"}}]};
+    if(u.pathname==="/loans")return {results:[]};
+    if(u.pathname==="/bills")return {results:[
+      {...invoice("out","2026-10-24",500),billClosingDate:"2026-10-15"},
+      {...invoice("nov","2026-11-24",480),billClosingDate:"2026-11-15",payments:[{id:"pg",amount:505,currencyCode:"BRL"}],financeCharges:[{id:"j",amount:5,currencyCode:"BRL"}]}
+    ]};
+    if(u.pathname==="/v2/transactions")return {results:[
+      creditTx("compras","2026-12-03",{}, {amount:140}),creditTx("estorno","2026-12-05",{}, {type:"CREDIT",amount:10,status:"POSTED"}),
+      creditTx("pagamento","2026-12-04",{}, {type:"CREDIT",description:"Pagamento recebido",amount:45,status:"POSTED"})
+    ]};
+  });
+  const data=await readBank(itauConfig,"itau","2026-12",mock);
+  assert.equal(data.cards[0].cycleCents["2026-12"],13000);
+  assert.equal(data.cards[0].activity[0].cycleEstimated,true);
+  const october=await readBank(itauConfig,"itau","2026-10",mock);
+  assert.equal(october.bills[0].settled,true);
+  assert.equal(october.cards[0].invoices.find(b=>b.date.startsWith("2026-11")).settled,undefined);
+});
+test("a consulta mensal de contingência preserva histórico de salário e mantém o extrato no mês selecionado",async()=>{
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item")return {status:"UPDATED"};
+    if(u.pathname==="/accounts")return {results:[bankAccount]};
+    if(u.pathname==="/loans")return {results:[]};
+    if(u.pathname==="/v2/transactions") {
+      const m=u.searchParams.get("dateFrom").slice(0,7);
+      if(m!==u.searchParams.get("dateTo").slice(0,7) || m==="2027-01") return new Response(null,{status:422});
+      return {results:[{id:m,date:m+"-20",description:"Crédito salário",amount:1300,type:"CREDIT",status:"POSTED"}]};
+    }
+  });
+  const data=await readBank(itauConfig,"itau","2026-12",mock);
+  assert.equal(data.tx.length,1);assert.equal(data.planningTx.length,4);assert.ok(data.planningTx.every(t=>t.salary));
+  assert.ok(data.warnings.some(w=>w.includes("histórico")));
+});
+test("agendamento parcial em outro banco divide a reserva por instituição e por data de recebimento",()=>{
+  const nu=emptyBank("nubank","ok"), itau=emptyBank("itau","ok");
+  nu.bills=[cycle("nubank","dez","2026-12-24",60000)];
+  itau.planningTx=[scheduled("itau","parte","2026-12-19",-20000,{title:"Pagamento de fatura Nubank",billPayment:true}),
+    scheduled("itau","salario","2026-12-20",160000,{title:"Salário",salary:true})];
+  const plan=buildAgenda([nu,itau],[],{},"2026-12","2026-12-15");
+  assert.equal(plan.entries.length,1);
+  assert.equal(reserveWindow(plan.entries,plan.income,"2026-12-15","2026-12-15","itau").total,20000);
+  assert.equal(reserveWindow(plan.entries,plan.income,"2026-12-20","2026-12-15","nubank").total,40000);
+  assert.equal(reserveWindow(plan.entries,plan.income,"2026-12-20","2026-12-15","itau").total,0);
+});
+test("um débito efetivado substitui o agendado com a mesma referência mesmo se o banco alterar o ID",()=>{
+  const bank=emptyBank("itau","ok");
+  bank.planningTx=[scheduled("itau","previsto","2026-12-12",-27500,{ref:reference,accountId:"conta"}),
+    t("baixa","itau",-27500,{ref:reference,accountId:"conta",date:"2026-12-12"})];
+  const plan=buildAgenda([bank],[],{},"2026-12","2026-12-12");
+  assert.equal(plan.entries.filter(e=>!e.paid).length,0);
 });
