@@ -25,6 +25,8 @@ Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank, Me
 
 ### Empréstimos e parcelas
 
+Em **Agenda → Importar contrato de empréstimo**, selecione um PDF com texto selecionável, confira o banco e confirme o cronograma. O leitor processa o documento no navegador. A agenda salva apenas as parcelas. São aceitas tabelas numeradas com vencimento e valor ou resumos de prestações mensais com quantidade, primeiro vencimento e valor unitário. O total do cronograma é a soma das prestações. Em contratos com quitação integral identificada e número de contrato, é possível zerar as parcelas importadas desse contrato. Quitações ficam fora dos vencimentos e os lançamentos bancários continuam no extrato.
+
 A aplicação consulta `/loans` por instituição. A Pluggy lista o conector pessoal **MeuPluggy** sem cobertura para contratos. Para uma aplicação Pluggy com acesso a conectores regulados, uma conexão que ofereça o produto Empréstimos (LOANS) e tenha o consentimento para operações de crédito pode fornecer o contrato. O item deve pertencer à mesma aplicação das credenciais do servidor.
 
 | Segredo opcional do servidor | Uso |

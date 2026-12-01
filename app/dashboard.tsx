@@ -6,15 +6,22 @@ import {PayPlan} from "./pay-plan";
 import SuggestionPicker from "./suggestion-picker";
 import { CreditCards } from "./credit-cards";
 import { BankMark } from "./bank-mark";
+import {LoanPdfImport} from "./loan-pdf-import";
 import { LoanContracts } from "./loan-contracts";
 import {bankSourceId,banks,bankIds,cashTotals,classify,emptyBank,kinds,localDay,money,monthName,moveMonth,sampleData,showDate,validateDue,type Bank,type BankData,type Due,type Kind,type Mode,type Tx} from "../lib/finance";
 
 const tabs=[{label:"Visão geral",icon:LayoutGrid},{label:"Extrato",icon:ListOrdered},{label:"Agenda",icon:CalendarDays},{label:"Conexões",icon:Link2}] as const;
 type Tab = typeof tabs[number]["label"];
 type WalletState = {due:Due[];overrides:Record<string,boolean>};
-type Change = {action:"link";record:Due;target:string}|{action:"save"|"edit"|"import"|"confirm";record:Due}|{action:"paid";id:string;paid:boolean}|{action:"transfer";id:string;internal:boolean};
+type Change = {action:"settle-contract";bank:Bank;key:string}|{action:"contract";records:Due[]}|{action:"link";record:Due;target:string}|{action:"save"|"edit"|"import"|"confirm";record:Due}|{action:"paid";id:string;paid:boolean}|{action:"transfer";id:string;internal:boolean};
 const emptyWallet=():WalletState=>({due:[],overrides:{}});
 function updateWallet(w:WalletState,c:Change):WalletState {
+  if(c.action==="settle-contract") return {...w,due:w.due.map(r=>r.id.startsWith("pdf:"+c.bank+":"+c.key+":") ? {...r,paid:true} : r)};
+  if(c.action==="contract") {
+    const byId=new Map(w.due.map(r=>[r.id,r]));
+    for(const r of c.records) byId.set(r.id,{...r,paid:r.paid || !!byId.get(r.id)?.paid});
+    return {...w,due:[...byId.values()]};
+  }
   if(c.action==="transfer") return {...w,overrides:{...w.overrides,[c.id]:c.internal}};
   if(c.action==="paid") return {...w,due:w.due.map(x=>x.id===c.id?{...x,paid:c.paid}:x)};
   if(c.action==="link") return {...w,due:w.due.map(d=>d.id===c.target?{...d,id:c.record.id}:d)};
@@ -143,7 +150,7 @@ export default function Dashboard({today:initialToday}:{today:string}) {
   const w=mode==="demo"?demo:walletReady?wallet:emptyWallet();
   const canEdit=mode==="demo"||walletReady;
   async function save(c:Change) {
-    if(saving||!canEdit)return;
+    if(saving||!canEdit)return false;
     setSaving(true);setError("");
     try{
       if(mode==="personal"){
@@ -155,7 +162,8 @@ export default function Dashboard({today:initialToday}:{today:string}) {
         try{localStorage.setItem(demoKey,JSON.stringify(next));}catch{}
       }
       setPicking(false);setEditing(null);setToast(c.action==="transfer"?"Classificação atualizada.":"Agenda atualizada.");
-    }catch(e){setError(e instanceof Error?e.message:"A alteração não foi salva.");}
+      return true;
+    }catch(e){setError(e instanceof Error?e.message:"A alteração não foi salva.");return false;}
     finally{setSaving(false);}
   }
   function newDue() {
@@ -222,6 +230,7 @@ export default function Dashboard({today:initialToday}:{today:string}) {
     {tab==="Agenda" && <><section className="panel"><div className="panel-head wrap"><div><h2>Contas, cartões e empréstimos</h2><p className="fine">Os vencimentos informados pelos bancos aparecem automaticamente. As previsões indicam quanto reservar enquanto o valor definitivo está pendente.</p></div><button className="primary" disabled={!canEdit} onClick={newDue}><Plus size={17}/>Adicionar avulso</button></div>
       <div className="chips">{[["month","No mês"],["late","Datas anteriores"],["all","Todos disponíveis"]].map(([id,label])=><button key={id} aria-pressed={agendaFilter===id} onClick={()=>setAgendaFilter(id)}>{label}</button>)}</div><AgendaList rows={agenda} today={today} full save={save} edit={x=>{setError("");setEditing(x);}} saving={saving||!canEdit}/></section>
       {suggestions.length>0 && <button className="text-button" onClick={()=>{setError("");setPicking(true);}}>Vincular vencimento já cadastrado</button>}
+      <LoanPdfImport key={mode+"-"+filter} initialBank={filter} disabled={!canEdit || saving} save={records=>save({action:"contract",records})} settle={(bank,key)=>save({action:"settle-contract",bank,key})}/>
       <CreditCards data={selected} month={month} currentMonth={current} expanded/>
       {mode==="personal" && <div className="secondary"><LoanContracts data={selected} entries={inMonth} transactions={allTx} overrides={w.overrides} loading={!loaded} canEdit={canEdit} onInstallment={loan=>{
           setError("");

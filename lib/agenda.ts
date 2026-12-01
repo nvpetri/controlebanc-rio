@@ -1,3 +1,4 @@
+import {loanContractNumber,loanFunding,loanMovement} from "./loan-payments";
 import {bankSourceId, bankSuggestions, cardDueForMonth, cardTitle, moveMonth,
   type Bank, type BankData, type Bill, type Card, type Due, type Kind, type LoanFunding, type Payday, type Tx} from "./finance";
 
@@ -8,7 +9,9 @@ export type AgendaEntry = {
 };
 
 function fromDue(d:Due):AgendaEntry {
-  return {...d,month:d.date.slice(0,7),source:"manual",note:"Cadastrado na agenda",saved:d};
+  const pdf=d.id.startsWith("pdf:");
+  return {...d,month:d.date.slice(0,7),source:"manual",note:pdf?"Parcela do contrato em PDF":"Cadastrado na agenda",
+    funding:pdf?loanFunding(d.title):undefined,saved:d};
 }
 function fromBill(b:Bill,today:string):AgendaEntry {
   const estimated=b.paymentSource==="ledger" || b.paymentSource==="partial";
@@ -25,6 +28,10 @@ const fold=(s:string)=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().
 function matches(a:AgendaEntry,b:AgendaEntry) {
   if (a.bank!==b.bank || a.kind!==b.kind || !a.date || a.date!==b.date || a.cents===null) return false;
   if (a.cents!==b.cents && !(a.source==="manual" && b.source==="bill" && a.cents===b.faceCents)) return false;
+  if(a.kind==="emprestimo") {
+    const left=loanContractNumber(a.title),right=loanContractNumber(b.title);
+    if(left && right && left!==right) return false;
+  }
   return a.kind!=="conta" || fold(a.title)===fold(b.title);
 }
 // A match without a shared bank ID must be unambiguous in both directions.
@@ -55,7 +62,8 @@ export function openCycleEstimate(card:Card,period:string) {
   const direct=card.due?.startsWith(period) ? card.openAmount : null;
   if (direct!=null) return {amount:Math.max(0,direct),basis:"Saldo da fatura em aberto"};
   if (card.uncertainPaymentMonths?.includes(period)) return {amount:null,basis:"Pagamento com fatura a identificar"};
-  const projected=card.transactionsUnavailable ? 0 : installmentForecastCents(card.activity ?? [],period);
+  if(card.bank==="nubank" && card.transactionsUnavailable) return {amount:null,basis:"Consulta incompleta das compras do ciclo"};
+  const projected=card.transactionsUnavailable || card.bank==="nubank" ? 0 : installmentForecastCents(card.activity ?? [],period);
   const purchases=card.cycleAmounts?.[period];
   const paid=(card.cyclePayments?.[period] ?? []).reduce((sum,p)=>sum+p.cents,0);
   const amount=purchases===undefined && !projected ? null : Math.max(0,(purchases ?? 0)+projected-Math.max(0,paid));
@@ -152,6 +160,7 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
   }
 
   const manual=saved.filter(d=>!bankSourceId(d.id,d.bank)).map(fromDue);
+  for(const row of manual) if(row.id.startsWith("pdf:") && row.date && row.date<today && !row.paid) row.verify=true;
   const bankRows=[...entries.values()];
   const posted=new Set(transactions.filter(t=>t.rail==="bank" && !t.pending && t.cents<0 && !t.internal).map(t=>t.bank+":scheduled:"+t.id));
   for (const bank of banks) {
@@ -192,14 +201,26 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
   const unlinked=bankRows.filter(e=>entries.has(e.id) && !claimed.has(e.id));
   for (const row of manual) {
     const match=uniqueMatch(row,unlinked,manual);
+    if(row.id.startsWith("pdf:") && row.date && !row.paid) {
+      const ref=loanContractNumber(row.title);
+      const debits=transactions.filter(t=>ref && t.bank===row.bank && !t.pending && !t.internal && t.loanPayment &&
+        t.date===row.date && -t.cents===row.cents && loanContractNumber(t.title)===ref);
+      if(debits.length===1) row.paid=true;
+    }
     if (match) {
+      if(row.id.startsWith("pdf:")) {match.estimated=false;match.funding=row.funding ?? match.funding;match.note=row.note;}
       match.saved=row.saved;
       match.title=row.title;
       match.paid ||= row.paid;
       if (match.paid) match.verify=false;
     } else entries.set(row.id,row);
   }
-  return [...entries.values()].sort((a,b)=>(a.date ?? a.month+"-99").localeCompare(b.date ?? b.month+"-99") || a.title.localeCompare(b.title,"pt-BR"));
+  const settlements=new Set(transactions.filter(t=>t.loanEvent==="settlement").map(t=>t.bank+":scheduled:"+t.id));
+  return [...entries.values()].filter(e=>{
+    if(e.kind!=="emprestimo") return true;
+    const ref=loanContractNumber(e.title);
+    return !e.paid && loanMovement({description:e.title},-1)?.event!=="settlement" && !settlements.has(e.id) && !(ref && banks.find(b=>b.bank===e.bank)?.closedLoanNumbers?.includes(ref));
+  }).sort((a,b)=>(a.date ?? a.month+"-99").localeCompare(b.date ?? b.month+"-99") || a.title.localeCompare(b.title,"pt-BR"));
 }
 
 export function reserveTotals(entries:AgendaEntry[]) {

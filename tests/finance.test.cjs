@@ -446,10 +446,18 @@ test("a baixa opcional de uma fatura automática é idempotente e respeita o don
   const sqlite=new DatabaseSync(":memory:");
   try {
     sqlite.exec(fs.readFileSync(resolve(__dirname,"../drizzle/0000_sturdy_omega_flight.sql"),"utf8"));
-    const db=drizzle(async(sql,params,method)=>{
+    const query=async(sql,params,method)=>{
       const stmt=sqlite.prepare(sql);
       if(method==="run"){stmt.run(...params);return {rows:[]};}
       return {rows:stmt.all(...params).map(row=>Object.values(row))};
+    };
+    const db=drizzle(query,async queries=>{
+      sqlite.exec("BEGIN");
+      try {
+        const result=[];
+        for(const q of queries) result.push(await query(q.sql,q.params,q.method));
+        sqlite.exec("COMMIT");return result;
+      } catch(e){sqlite.exec("ROLLBACK");throw e;}
     });
     let owner="fixture-a";
     const filename=resolve(__dirname,"../app/api/carteira/route.ts");
@@ -469,9 +477,23 @@ test("a baixa opcional de uma fatura automática é idempotente e respeita o don
     assert.equal((await send({action:"confirm",record})).status,200);
     const wallet=await (await api.exports.GET()).json();
     assert.equal(wallet.due.length,1);assert.equal(wallet.due[0].paid,true);
+    const key="a".repeat(64);
+    const records=Array.from({length:12},(_,i)=>({...record,kind:"emprestimo",id:"pdf:itau:"+key+":"+(i+1),
+      date:"2027-"+String(i+1).padStart(2,"0")+"-12",paid:i===0}));
+    assert.equal((await send({action:"contract",records})).status,200);
+    assert.equal((await send({action:"contract",records:records.slice(0,10)})).status,409);
+    assert.equal((await send({action:"contract",records:records.map(r=>({...r,paid:false}))})).status,200);
+    let imported=(await (await api.exports.GET()).json()).due.filter(r=>r.id.startsWith("pdf:"));
+    assert.equal(imported.length,12);assert.equal(imported.filter(r=>r.paid).length,1);
+    owner="fixture-b";
+    assert.equal((await send({action:"settle-contract",bank:"itau",key})).status,200);
+    owner="fixture-a";
+    assert.equal((await send({action:"settle-contract",bank:"itau",key})).status,200);
+    imported=(await (await api.exports.GET()).json()).due.filter(r=>r.id.startsWith("pdf:"));
+    assert.ok(imported.every(r=>r.paid));
     owner="fixture-b";assert.deepEqual((await (await api.exports.GET()).json()).due,[]);
     owner="fixture-a";assert.equal((await send({action:"paid",id:record.id,paid:false})).status,200);
-    assert.equal((await (await api.exports.GET()).json()).due[0].paid,false);
+    assert.equal((await (await api.exports.GET()).json()).due.find(d=>d.id===record.id).paid,false);
   } finally {sqlite.close();}
 });
 
@@ -723,7 +745,7 @@ test("antecipação de fatura aberta reduz compras uma vez e preserva saldo dire
   pay.amount=360;assert.deepEqual(amounts(await snapshot({rows})),[]);
 });
 
-test("extrato pessoal mostra liberações e quitação, preserva o histórico e encerra só a previsão do contrato identificado",async()=>{
+test("extrato pessoal preserva o histórico e o painel oculta quitações e encerra só a previsão do contrato identificado",async()=>{
   const rows=[
     ...["10","11"].flatMap((m,i)=>["44","55"].map(n=>movement(n+m,"2026-"+m+"-07","Empréstimo contrato "+n+" · Parcela "+(i+1)+" de 6",80))),
     movement("q","2026-11-30","Quitação antecipada de empréstimo contrato 44",319),
@@ -742,7 +764,7 @@ test("extrato pessoal mostra liberações e quitação, preserva o histórico e 
   assert.ok(entries.length && entries.every(r=>r.title.includes("55")));
   const html=require("react-dom/server").renderToStaticMarkup(require("react").createElement(
     require("../app/loan-contracts.tsx").LoanContracts,{data:[bank],entries,transactions:[],overrides:{},loading:false,canEdit:true,onInstallment:()=>{}}));
-  assert.match(html,/30\/11\/2026 · Efetivado · Quitação identificada no extrato/);
+  assert.doesNotMatch(html,/Quitação identificada no extrato|Quitação total/i);
   assert.match(html,/Crédito liberado · Consignado/);assert.match(html,/Crédito liberado · Antecipação do FGTS/);
 });
 
@@ -768,4 +790,70 @@ test("liquidação em outra conta ou no contrato cancela somente as previsões c
     loans:[{id:"closed",contractNumber:"82",currencyCode:"BRL",settlementDate:"2026-11-28"}],
     rows:{conta:payments,poupanca:[movement("fechamento","2026-11-30","Quitação de empréstimo contrato 81",290)]}});
   assert.ok(bank.regularExpenses.length>0 && bank.regularExpenses.every(r=>r.title.includes("83")));
+});
+
+test("PDF calcula mensalidades no fim do mês e exige valores e datas identificados",()=>{
+  const {parseContract,contractRecords,validContractRecords}=require("../lib/contract-pdf.ts");
+  const text="Contrato 123-9\nCrédito consignado\nQuantidade de parcelas: 3\nPeriodicidade: mensal\nPrimeiro vencimento: 31/01/2027\nValor da parcela: R$ 123,45";
+  const pdf=parseContract(text);
+  assert.deepEqual(pdf.installments.map(p=>p.date),["2027-01-31","2027-02-28","2027-03-31"]);
+  const dues=contractRecords(pdf,"itau","a".repeat(64));
+  assert.equal(validContractRecords(dues),true);assert.equal(validContractRecords([...dues,dues[0]]),false);
+  assert.deepEqual(reserveTotals(buildAgenda([],[],dues,"2027-01","2027-01-02")),{informed:0,forecast:0,unknown:0});
+  assert.deepEqual(parseContract("Contrato 15\nParcela Vencimento Valor\n1 10/02/2027 R$ 150,00 Paga\n2 10/03/2027 R$ 142,50").installments.map(p=>[p.cents,p.paid]),[[15000,true],[14250,false]]);
+  assert.throws(()=>parseContract(text.replace("mensal","anual")));
+  assert.throws(()=>parseContract("1 10/01/2027 100,00\n2 10/02/2027 10,00 80,00"));
+  assert.equal(parseContract("Status do contrato: quitado").settled,true);
+  assert.deepEqual(buildAgenda([{...emptyBank("itau","ok"),closedLoanNumbers:["123-9"]}],[],dues,"2027-01","2027-01-02"),[]);
+});
+
+test("Nubank calcula compras com competência e fatura ainda indisponível, parcela postada e estorno",async()=>{
+  const known={...invoice("anterior","2027-01-12",40),billClosingDate:"2027-01-04"};
+  const rows=[
+    movement("a","2027-01-20","Loja",99,"DEBIT",{creditCardMetadata:{billId:"aberta",billForecastDate:"2027-02"}}),
+    movement("b","2027-01-02","Compra parcelada",52,"DEBIT",{creditCardMetadata:{billPostDate:"2027-01-23",installmentNumber:2,totalInstallments:5}}),
+    movement("c","2027-01-21","Estorno de compra",9,"CREDIT",{creditCardMetadata:{billForecastDate:"2027-02"}})];
+  const bank=await snapshot({bills:[known],rows:{cartao:rows}});
+  assert.equal(bank.cards[0].cycleAmounts["2027-02"],14200);
+  const entries=buildAgenda([bank],bank.tx,[],"2027-02","2027-02-05");
+  assert.equal(entries.find(r=>r.month==="2027-02").cents,14200);
+  const issued=await snapshot({bills:[known,{...februaryBill,id:"aberta"}],rows:{cartao:rows}});
+  assert.equal(issued.cards[0].invoices.find(i=>i.date==="2027-02-12").cents,186000);
+});
+
+test("lê um PDF de contrato no PDF.js e usa a coluna da prestação",async()=>{
+  const text=["Contrato 8934","Parcela Vencimento Amortizacao Juros Valor da parcela",
+    "1 10/02/2027 80,00 20,00 100,00","2 10/03/2027 81,00 19,00 100,00"];
+  const stream="BT /F1 12 Tf 30 700 Td 16 TL "+text.map(line=>"("+line+") Tj T*").join("\n")+" ET";
+  const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"\nendstream"];
+  let file="%PDF-1.4\n";const offsets=[0];
+  for(const [i,object] of objects.entries()){offsets.push(file.length);file+=(i+1)+" 0 obj\n"+object+"\nendobj\n";}
+  const start=file.length;
+  file+="xref\n0 6\n0000000000 65535 f \n"+offsets.slice(1).map(n=>String(n).padStart(10,"0")+" 00000 n \n").join("")+
+    "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+start+"\n%%EOF";
+  const {getDocument}=await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const task=getDocument({data:new Uint8Array(Buffer.from(file)),useSystemFonts:true,isEvalSupported:false});
+  try {
+    const lines=await require("../lib/pdf-lines.ts").pdfLines(await task.promise);
+    const result=require("../lib/contract-pdf.ts").parseContract(lines.join("\n"));
+    assert.equal(result.reference,"8934");
+    assert.deepEqual(result.installments.map(p=>[p.date,p.cents]),[["2027-02-10",10000],["2027-03-10",10000]]);
+  } finally {await task.destroy();}
+});
+
+test("Nubank separa fatura aberta, parcelas futuras, saldo total e lançamentos sem ciclo",async()=>{
+  const accounts=[{...cycleCard,balance:900,creditData:{balanceCloseDate:"2027-02-17",balanceDueDate:"2027-02-25"}}];
+  const purchase=(id,amount,metadata)=>movement(id,"2027-02-02",id,amount,"DEBIT",{creditCardMetadata:metadata,status:"PENDING"});
+  const rows={cartao:[purchase("ciclo",110,{billForecastDate:"2027-02"}),
+    purchase("futura",480,{billForecastDate:"2027-03",installmentNumber:2,totalInstallments:4}),
+    purchase("anterior",90,{billForecastDate:"2027-01",installmentNumber:2,totalInstallments:8}),
+    purchase("sem-ciclo",220,{})]};
+  const b=await snapshot({accounts,rows,bills:[{...invoice("j","2027-01-25",40),billClosingDate:"2027-01-17"}]});
+  const {openCycleEstimate}=require("../lib/agenda.ts");
+  assert.equal(openCycleEstimate(b.cards[0],"2027-02").amount,11000);
+  assert.equal(openCycleEstimate(b.cards[0],"2027-03").amount,48000);
+  assert.equal(b.cards[0].activity.find(r=>r.title==="sem-ciclo").billMonth,undefined);
+  assert.equal(openCycleEstimate({...b.cards[0],transactionsUnavailable:true},"2027-02").amount,null);
 });

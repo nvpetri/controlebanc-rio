@@ -20,7 +20,7 @@ export type FinanceEnv = {
 };
 const itemNames = {infinitepay:"PLUGGY_INFINITEPAY_ITEM_ID",itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
 type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string;number?:string;creditData?:{creditLimit?:number;availableCreditLimit?:number;balanceDueDate?:string;balanceCloseDate?:string}};
-type TransactionRow = {id:string;description?:string;descriptionRaw?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;operationType?:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string;billForecastDate?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
+type TransactionRow = {id:string;description?:string;descriptionRaw?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;operationType?:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string;billForecastDate?:string;billPostDate?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
 type Person = {documentNumber?:{type?:string;value?:string}};
 type BillLine = {id?:string; amount?:number; currencyCode?:string; type?:string; additionalInfo?:string; paymentDate?:string};
 type BillRow = {id:string;dueDate:string;billClosingDate?:string;totalAmount:number;totalAmountCurrencyCode:string;
@@ -94,7 +94,7 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const recurringBill=!card && cents<0 && (t.operationType==="CONVENIO_ARRECADACAO" ||
     /^(?:conta (?:de |da )?(?:luz|[áa]gua|internet|telefone|g[áa]s)|mensalidade|seguro|aluguel|condom[íi]nio)(?:$|\s|[-·])/i.test(title)) &&
     !/^(?:pagamento|pgto|d[ée]bito|conv[eê]nio|conta)(?: de conv[eê]nio| de arrecada[çc][ãa]o)?$/i.test(title) && title.length>4;
-  return {payroll,cardPayment,paymentReversal,recurringBill,cardAdjustment:card && !paymentReversal && ["ESTORNO","CASHBACK"].includes(t.operationType ?? ""),cardId:card?account.id:undefined,installment,billMonth,loanPayment,
+  return {payroll,cardPayment,paymentReversal,recurringBill,cardAdjustment:card && !paymentReversal && (["ESTORNO","CASHBACK"].includes(t.operationType ?? "") || bank==="nubank" && cents>0 && !cardPayment && [description,rawTitle].some(s=>s && /^(?:estorno|reembolso|refund|cashback)\b/i.test(s))),cardId:card?account.id:undefined,installment,billMonth,billPostDate:bank==="nubank" && card ? calendarDate(meta?.billPostDate) ?? undefined : undefined,loanPayment,
     loanEvent:movement?.event==="installment" ? undefined : movement?.event,loanFunding:movement?.funding,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:title||"Movimentação",date:day,cents,
     rail:card?"card":"bank",scheduled:!card && t.status==="PENDING",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
@@ -199,10 +199,10 @@ function normalizeLoan(row:LoanRow, bank:Bank, month:string, today:string):Loan 
   const settledOn=settlement && settlement<=today ? settlement : null;
   const closed=!!settledOn || row.payments?.contractOutstandingBalance===0;
   return {
-    id:bank+":loan:"+row.id, bank, title, settledOn, firstDue:calendarDate(row.firstInstallmentDueDate),
+    id:bank+":loan:"+row.id, bank, title, settledOn, contractNumber:loanContractNumber("Contrato "+(row.contractNumber ?? "")), firstDue:calendarDate(row.firstInstallmentDueDate),
     funding:loanFunding(title+" "+(row.type ?? "")),
-    balance:row.currencyCode==="BRL" ? asCents(row.payments?.contractOutstandingBalance) : null,
-    installments:typeof count==="number" && Number.isSafeInteger(count) && count>=0 ? count : null,
+    balance:closed ? 0 : row.currencyCode==="BRL" ? asCents(row.payments?.contractOutstandingBalance) : null,
+    installments:closed ? 0 : typeof count==="number" && Number.isSafeInteger(count) && count>=0 ? count : null,
     end:calendarDate(row.dueDate),projections:closed ? [] : regularInstallments(row,month,today),
     installmentsDue:(closed ? [] : row.installments?.balloonPayments ?? []).flatMap(payment => {
       const date=calendarDate(payment.dueDate), cents=asCents(payment.amount?.value);
@@ -358,7 +358,7 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
       balance:asCents(account.balance),limit:asCents(credit?.creditLimit),available:asCents(credit?.availableCreditLimit),
       due:calendarDate(credit?.balanceDueDate),closing:calendarDate(credit?.balanceCloseDate),transactionsUnavailable};
     const direct=item.connector?.isOpenFinance===false && item.connector.name && !/meu\s*pluggy/i.test(item.connector.name);
-    if (direct && card.due && card.closing && card.closing<=card.due) card.openAmount=card.balance;
+    if (direct && bank!=="nubank" && card.due && card.closing && card.closing<=card.due) card.openAmount=card.balance;
     const byId=new Map<string,Bill>();
     try {
       const bills=await client.list<BillRow>("/bills",{accountId:account.id});
@@ -403,10 +403,11 @@ async function readAccounts(client:Client, itemId:string, item:Item, month:strin
     for (const row of tx) {
       const invoice=row.billId && byId.get(row.billId);
       if (invoice) row.billMonth=invoice.date.slice(0,7);
-      if (!row.cardPayment && !row.paymentReversal && !row.billMonth && !row.billId && card.due && card.closing && priorClosing &&
-          priorClosing<row.date && row.date<=card.closing && card.closing<=card.due &&
-          (row.installment?.number ?? 1)===1) row.billMonth=card.due.slice(0,7);
-      if (row.billMonth && !row.billId && !row.cardPayment && !row.paymentReversal && (row.cents<0 || row.cardAdjustment)) {
+      const cycleDate=bank==="nubank" ? row.billPostDate : row.date;
+      if (!row.cardPayment && !row.paymentReversal && !row.billMonth && (!row.billId || bank==="nubank" && !invoice && row.billPostDate) && card.due && card.closing && priorClosing &&
+          cycleDate && priorClosing<cycleDate && cycleDate<=card.closing && card.closing<=card.due &&
+          ((row.installment?.number ?? 1)===1 || !!row.billPostDate)) row.billMonth=card.due.slice(0,7);
+      if (row.billMonth && (!row.billId || bank==="nubank" && !invoice) && !row.cardPayment && !row.paymentReversal && (row.cents<0 || row.cardAdjustment)) {
         card.cycleAmounts[row.billMonth]=(card.cycleAmounts[row.billMonth] ?? 0)-row.cents;
       }
     }
@@ -463,6 +464,12 @@ export async function readBank(env:FinanceEnv, bank:Bank, month:string, transpor
     if (t.loanEvent!=="settlement" || t.date>today) continue;
     const ref=loanContractNumber(t.title);
     if (ref) closedNumbers.add(ref);
+  }
+  if (closedNumbers.size) {
+    data.closedLoanNumbers=[...closedNumbers];
+    for(const loan of data.loans) if(loan.contractNumber && closedNumbers.has(loan.contractNumber)) {
+      loan.balance=0;loan.installments=0;loan.projections=[];loan.installmentsDue=[];
+    }
   }
   if (closedNumbers.size && data.regularExpenses) data.regularExpenses=data.regularExpenses.filter(row=>
     row.kind!=="emprestimo" || !closedNumbers.has(loanContractNumber(row.title) ?? ""));

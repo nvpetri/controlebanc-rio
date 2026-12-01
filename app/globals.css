@@ -129,3 +129,9 @@ summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}
 .loan-coverage details{margin-top:8px}
 .loan-coverage summary{cursor:pointer;color:var(--green)}
 .loan-coverage details p{margin-top:6px}
+
+.contract-import label{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
+.contract-import input[type=file]{max-width:100%;color:var(--muted)}
+.contract-import input::file-selector-button,.contract-import select{padding:.5rem .75rem;background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:6px}
+.contract-import details{margin:.75rem 0}
+.contract-import details ol{max-height:15rem;overflow:auto;padding-left:2rem}

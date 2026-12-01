@@ -10,10 +10,10 @@ type Props = {
 function loanMovements(bank:BankData, transactions:Tx[], entries:AgendaEntry[], overrides:Props["overrides"]) {
   const rows=new Map<string,LoanPayment & {pending:boolean}>();
   for (const t of bank.previousLoanPayments ?? []) {
-    if (!overrides[t.id]) rows.set(t.id,{...t,pending:false});
+    if (t.loanEvent!=="settlement" && !overrides[t.id]) rows.set(t.id,{...t,pending:false});
   }
   for (const t of transactions) {
-    if (t.bank!==bank.bank || t.rail!=="bank" || (!t.loanPayment && !t.loanEvent) || t.internal) continue;
+    if (t.loanEvent==="settlement" || t.bank!==bank.bank || t.rail!=="bank" || (!t.loanPayment && !t.loanEvent) || t.internal) continue;
     if (t.scheduled && entries.some(e=>e.id===t.bank+":scheduled:"+t.id ||
       (e.source==="loan" && e.date===t.date && e.cents===-t.cents))) continue;
     rows.set(t.id,t);
@@ -22,11 +22,11 @@ function loanMovements(bank:BankData, transactions:Tx[], entries:AgendaEntry[], 
 }
 
 export function LoanContracts({data,entries,transactions,overrides,loading,canEdit,onInstallment}:Props) {
-  const selected=data.filter(b=>b.state!=="missing" || b.loanNotice || b.loans.length);
+  const selected=data.map(b=>({...b,loans:b.loans.filter(l=>!l.settledOn && l.balance!==0)})).filter(b=>b.state!=="missing" || b.loanNotice || b.loans.length);
   const personal=selected.filter(b=>b.loanNotice===personalLoanNotice);
   const unavailable=selected.filter(b=>b.state==="error");
   const sections=selected.map(bank=>{
-    const installments=entries.filter(e=>e.bank===bank.bank && e.kind==="emprestimo" && e.source!=="manual" && !e.paid);
+    const installments=entries.filter(e=>e.bank===bank.bank && e.kind==="emprestimo" && (e.source!=="manual" || e.id.startsWith("pdf:")) && !e.paid);
     const payments=loanMovements(bank,transactions,installments,overrides);
     const notice=bank.loanNotice===personalLoanNotice ? undefined : bank.loanNotice;
     return {bank,installments,payments,notice};
@@ -50,8 +50,7 @@ export function LoanContracts({data,entries,transactions,overrides,loading,canEd
           <div className="card-heading"><BankMark bank={bank.bank}/><h3>{banks[bank.bank].name}</h3></div>
           {bank.loans.map(loan=><div className="ledger-row wrap" key={loan.id}><div className="row-copy">
             <strong>{loan.title}</strong>
-            {loan.settledOn ? <small>Contrato quitado em {loan.settledOn.split("-").reverse().join("/")}</small> :
-              loan.balance!==null && <small>Saldo devedor {money(loan.balance)}</small>}
+            {loan.balance!==null && <small>Saldo devedor {money(loan.balance)}</small>}
             {loan.firstDue && <small>Primeira parcela em {loan.firstDue.split("-").reverse().join("/")}{loan.funding==="payroll" ? " · Desconto em folha" : loan.funding==="fgts" ? " · Desconto no FGTS" : ""}</small>}
             {loan.installments!==null && <small>Parcelas devidas · {loan.installments}</small>}
             {loan.end && <small>Fim do contrato · {loan.end.split("-").reverse().join("/")}</small>}
@@ -64,7 +63,7 @@ export function LoanContracts({data,entries,transactions,overrides,loading,canEd
             <ul className="card-purchases">{payments.map(t=><li key={t.id}><div className="purchase-line">
               <span>{t.title}</span><b>{t.cents>0 ? "+" : "−"}{money(Math.abs(t.cents))}</b></div>
               <small>{t.date.split("-").reverse().join("/")} · {t.pending?"Pendente":"Efetivado"}
-                {t.loanEvent==="release" ? " · Crédito liberado" : t.loanEvent==="settlement" ? " · Quitação identificada no extrato" : " · Pagamento de empréstimo"}
+                {t.loanEvent==="release" ? " · Crédito liberado" : " · Pagamento de empréstimo"}
                 {t.loanFunding==="payroll" ? " · Consignado" : t.loanFunding==="fgts" ? " · Antecipação do FGTS" : ""}</small>
             </li>)}</ul>
           </details>}

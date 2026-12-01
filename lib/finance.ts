@@ -13,16 +13,16 @@ export type Kind = keyof typeof kinds;
 export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
 export type LoanFunding = "payroll" | "fgts";
 export type LoanEvent = "release" | "settlement";
-export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; loanEvent?:LoanEvent; loanFunding?:LoanFunding; cardPayment?: boolean; paymentReversal?:boolean; payroll?: boolean; recurringBill?: boolean; cardAdjustment?: boolean; cardId?: string; billId?: string; billMonth?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; loanEvent?:LoanEvent; loanFunding?:LoanFunding; cardPayment?: boolean; paymentReversal?:boolean; payroll?: boolean; recurringBill?: boolean; cardAdjustment?: boolean; cardId?: string; billId?: string; billMonth?: string; billPostDate?:string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
 export type PaymentDay = {date:string; cents:number};
 export type Bill = {id: string; cardId?:string; closing?:string|null; remaining?:number|null; paymentSource?:"statement"|"partial"|"ledger"; payments?:PaymentDay[]; fees?:number; paymentUncertain?:boolean; kind?:Kind; title: string; bank: Bank; date: string; cents: number};
-export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; firstDue?:string|null; settledOn?:string|null; funding?:LoanFunding; installmentsDue?: Bill[]; projections?: {date:string;cents:number|null}[]};
+export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; firstDue?:string|null; settledOn?:string|null;contractNumber?:string; funding?:LoanFunding; installmentsDue?: Bill[]; projections?: {date:string;cents:number|null}[]};
 export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null;
   closing?:string|null; openAmount?:number|null; cycleAmounts?:Record<string,number>; cyclePayments?:Record<string,PaymentDay[]>; uncertainPaymentMonths?:string[]; activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
 export type Payday = {date:string; estimated:boolean};
 export const personalLoanNotice = "O conector pessoal MeuPluggy não disponibiliza contratos de empréstimo.";
 export type LoanPayment = Pick<Tx,"id"|"title"|"date"|"cents"|"loanEvent"|"loanFunding">;
-export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; previousLoanPayments?:LoanPayment[]; loanStatementPartial?:boolean; unassignedCardPayments?:PaymentDay[]; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:(Bill & {evidenceIds?:string[]})[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; closedLoanNumbers?:string[]; previousLoanPayments?:LoanPayment[]; loanStatementPartial?:boolean; unassignedCardPayments?:PaymentDay[]; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:(Bill & {evidenceIds?:string[]})[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 export function localDay(now = new Date()) {
@@ -148,7 +148,7 @@ export function bankSuggestions(data: BankData[], transactions: Tx[], today: str
     }
   }
   for (const tx of transactions) {
-    if (tx.rail !== "bank" || !tx.scheduled || tx.internal || tx.cents >= 0 || tx.date < today) continue;
+    if (tx.loanEvent==="settlement" || tx.rail !== "bank" || !tx.scheduled || tx.internal || tx.cents >= 0 || tx.date < today) continue;
     candidates.push({id:tx.bank+":scheduled:"+tx.id, bank:tx.bank, title:tx.title, date:tx.date,
       cents:-tx.cents, kind:tx.loanPayment ? "emprestimo" : tx.cardPayment ? "cartao" : "conta", paid:false});
   }
