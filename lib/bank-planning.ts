@@ -1,5 +1,5 @@
 import {moveMonth, type BankData, type Payday, type Tx} from "./finance";
-import {loanSeries, projectedLoanTitle} from "./loan-payments";
+import {loanContractNumber, loanSeries, projectedLoanTitle} from "./loan-payments";
 
 function historyFor(group:Tx[], anchor:string, today:string) {
   const months=[-3,-2,-1].map(offset=>group.filter(t=>!t.pending && t.date<=today && t.date.startsWith(moveMonth(anchor,offset))));
@@ -22,8 +22,14 @@ export function cashPlan(rows: Tx[], month: string, today: string): Required<Pic
   const paydays: Payday[]=[];
   const regularExpenses: NonNullable<BankData["regularExpenses"]>=[];
   const groups=new Map<string,Tx[]>();
+  const settlements=new Map<string,string>();
   for (const t of rows) {
     if (t.internal || t.rail!=="bank") continue;
+    if (t.loanEvent==="settlement") {
+      const number=loanContractNumber(t.title);
+      if (number && !t.pending && t.date<=today) settlements.set(number,t.date);
+    }
+    if (t.loanEvent || t.loanFunding) continue;
     if (t.payroll && t.cents>0 && t.scheduled && t.date>=today) paydays.push({date:t.date,estimated:false});
     if (!(t.payroll && t.cents>0) && !(t.cents<0 && (t.loanPayment || t.recurringBill))) continue;
     const name=t.title.trim().toLocaleLowerCase("pt-BR").replace(/\s+/g," ");
@@ -49,6 +55,8 @@ export function cashPlan(rows: Tx[], month: string, today: string): Required<Pic
       const samples=historyFor(group,basis,today);
       const last=samples.at(-1);
       if (!last) continue;
+      const number=last.loanPayment && loanContractNumber(last.title);
+      if (number && (settlements.get(number) ?? "")>=last.date) continue;
       const days=samples.map(t=>Number(t.date.slice(-2))).sort((a,b)=>a-b);
       if (days[days.length-1]-days[0]>3 || !last.payroll && !samples.every(t=>t.cents===last.cents)) continue;
       const usualDay=days.length===3 ? days[1] : Number(last.date.slice(-2));

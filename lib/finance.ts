@@ -11,15 +11,18 @@ export const isBank = (v: unknown): v is Bank => typeof v === "string" && Object
 export const kinds = {conta: "Conta", cartao: "Fatura de cartão", emprestimo: "Parcela de empréstimo"} as const;
 export type Kind = keyof typeof kinds;
 export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
-export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; cardPayment?: boolean; payroll?: boolean; recurringBill?: boolean; cardAdjustment?: boolean; cardId?: string; billId?: string; billMonth?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
-export type Bill = {id: string; cardId?:string; closing?:string|null; remaining?:number|null; kind?:Kind; title: string; bank: Bank; date: string; cents: number};
-export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; installmentsDue?: Bill[]; projections?: {date:string;cents:number|null}[]};
+export type LoanFunding = "payroll" | "fgts";
+export type LoanEvent = "release" | "settlement";
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; loanEvent?:LoanEvent; loanFunding?:LoanFunding; cardPayment?: boolean; paymentReversal?:boolean; payroll?: boolean; recurringBill?: boolean; cardAdjustment?: boolean; cardId?: string; billId?: string; billMonth?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
+export type PaymentDay = {date:string; cents:number};
+export type Bill = {id: string; cardId?:string; closing?:string|null; remaining?:number|null; paymentSource?:"statement"|"partial"|"ledger"; payments?:PaymentDay[]; fees?:number; paymentUncertain?:boolean; kind?:Kind; title: string; bank: Bank; date: string; cents: number};
+export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; firstDue?:string|null; settledOn?:string|null; funding?:LoanFunding; installmentsDue?: Bill[]; projections?: {date:string;cents:number|null}[]};
 export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null;
-  closing?:string|null; openAmount?:number|null; cycleAmounts?:Record<string,number>; activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
+  closing?:string|null; openAmount?:number|null; cycleAmounts?:Record<string,number>; cyclePayments?:Record<string,PaymentDay[]>; uncertainPaymentMonths?:string[]; activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
 export type Payday = {date:string; estimated:boolean};
 export const personalLoanNotice = "O conector pessoal MeuPluggy não disponibiliza contratos de empréstimo.";
-export type LoanPayment = Pick<Tx,"id"|"title"|"date"|"cents">;
-export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; previousLoanPayments?:LoanPayment[]; loanStatementPartial?:boolean; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:(Bill & {evidenceIds?:string[]})[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
+export type LoanPayment = Pick<Tx,"id"|"title"|"date"|"cents"|"loanEvent"|"loanFunding">;
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; previousLoanPayments?:LoanPayment[]; loanStatementPartial?:boolean; unassignedCardPayments?:PaymentDay[]; upcoming?:Tx[]; postedDebitIds?:string[]; regularExpenses?:(Bill & {evidenceIds?:string[]})[]; paydays?:Payday[]; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 export function localDay(now = new Date()) {
@@ -134,7 +137,10 @@ export function sampleData(month: string, today: string) {
 export function bankSuggestions(data: BankData[], transactions: Tx[], today: string): Due[] {
   const candidates: Due[] = [];
   for (const bank of data) {
-    for (const bill of bank.bills) candidates.push({...bill, kind:"cartao", paid:false});
+    for (const bill of bank.bills) {
+      if (!bill.paymentUncertain && (bill.remaining ?? bill.cents)>0)
+        candidates.push({...bill, cents:bill.remaining ?? bill.cents, kind:"cartao", paid:false});
+    }
     for (const loan of bank.loans) {
       for (const installment of loan.installmentsDue ?? []) {
         candidates.push({...installment, kind:"emprestimo", paid:false});

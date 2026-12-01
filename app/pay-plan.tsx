@@ -5,7 +5,7 @@ export function PayPlan({rows,month,today,paydays,ready,canShowTotal}:{
   rows:AgendaEntry[]; month:string; today:string; paydays:Payday[]; ready:boolean; canShowTotal:boolean
 }) {
   const {start,end,next}=payPeriod(month,today,paydays);
-  const period=rows.filter(r=>!r.paid && !r.verify && (r.date ? r.date>=start && r.date<=end :
+  const period=rows.filter(r=>!r.paid && !r.verify && !r.funding && (r.date ? r.date>=start && r.date<=end :
     r.month>=start.slice(0,7) && r.month<=end.slice(0,7)));
   const {informed,forecast,unknown}=reserveTotals(period);
   const days=new Map<string,AgendaEntry[]>();

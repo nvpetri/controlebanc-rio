@@ -64,7 +64,7 @@ function Ledger({rows,full,save,saving}:{rows:Tx[];full:boolean;save:(c:Change)=
 }
 function AgendaList({rows,today,full,save,edit,saving}:{rows:AgendaEntry[];today:string;full:boolean;save:(c:Change)=>void;edit:(x:Due)=>void;saving:boolean}) {
   return <div>{!rows.length ? <Empty>Nenhum vencimento disponível neste período.</Empty> : rows.map(x=>{
-    const status=x.paid ? (x.bankPaid?"Baixa informada":"Pago") : x.verify ? "Baixa a confirmar" : x.estimated ? "Previsão" :
+    const status=x.paid ? (x.bankPaid?"Baixa informada":x.estimated ? "Saldo estimado zerado" : "Pago") : x.funding ? "Desconto previsto" : x.verify ? "Baixa a confirmar" : x.estimated ? "Previsão" :
       x.date===today ? "Vence hoje" : x.date && x.date<today ? "Em atraso" : "A vencer";
     const record=payable(x);
     return <div className={"agenda-row"+(x.paid?" paid":"")} key={x.id}>

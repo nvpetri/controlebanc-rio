@@ -1,5 +1,18 @@
 import {BankMark} from "./bank-mark";
-import {cardDueForMonth, cardTitle, money, monthName, moveMonth, showDate, type BankData, type Bill, type Card, type Tx} from "../lib/finance";
+import {openCycleEstimate} from "../lib/agenda";
+import {banks, cardDueForMonth, cardTitle, money, monthName, moveMonth, showDate, type BankData, type Bill, type Card, type PaymentDay, type Tx} from "../lib/finance";
+
+function DailyPayments({days,label="Pagamentos por dia",issuedTotal}:{days:PaymentDay[];label?:string;issuedTotal?:number}) {
+  if (!days.length) return null;
+  let paid=0;
+  return <details className="purchase-detail"><summary>{label}</summary>
+    <ul className="card-purchases">{days.map(p=>{
+      paid+=p.cents;
+      return <li key={p.date}><div className="purchase-line"><span>{showDate(p.date)}{p.cents<0 && " · Estorno"}</span><b>{money(p.cents)}</b></div>
+        {issuedTotal!==undefined && <small>Saldo estimado após o dia · {money(Math.max(0,issuedTotal-paid))}</small>}</li>;
+    })}</ul>
+  </details>;
+}
 
 function CardPurchases({rows}: {rows: Tx[]}) {
   return <ul className="card-purchases">{rows.map(row => {
@@ -31,15 +44,22 @@ function CardCycle({card,month,currentMonth,expanded,invoices,activity}:{
   const bills=invoices.filter(b=>b.date.startsWith(month));
   const rows=activity.filter(t=>t.billMonth===month);
   const due=cardDueForMonth(card,month,currentMonth);
+  const estimate=openCycleEstimate(card,month);
   return <div className="card-cycle">
     <h3>Fatura de {monthName(month)}</h3>
-    {bills.length>0 ? bills.map(b=><p className="cycle-total" key={b.id}>
-      <b>{money(b.cents)}</b> · Total informado · Vencimento em {showDate(b.date)}{b.closing && " · Fechamento em "+showDate(b.closing)}
-      {b.remaining===0 && " · Sem saldo a pagar"}{b.remaining!=null && b.remaining>0 && b.remaining!==b.cents && " · Saldo apurado "+money(b.remaining)}
-    </p>) : <p className="fine">{due && (due.estimated ? "Vencimento estimado em " : "Vencimento informado em ")+showDate(due.date)+" · "}
+    {bills.length>0 ? bills.map(b=><div key={b.id}>
+      <p className="cycle-total"><b>{b.paymentUncertain || b.remaining==null ? "Saldo a pagar a confirmar" :
+        (b.paymentSource==="ledger" || b.paymentSource==="partial" ? "Saldo estimado a pagar " : "Saldo a pagar ")+money(b.remaining)}</b></p>
+      <p className="fine">Total emitido {money(b.cents)} · Vencimento em {showDate(b.date)}{b.closing && " · Fechamento em "+showDate(b.closing)}
+        {!!b.payments?.length && " · Pagamentos identificados "+money(b.payments.reduce((sum,p)=>sum+p.cents,0))}
+        {!!b.fees && " · Encargos "+money(b.fees)}</p>
+      {expanded && <DailyPayments days={b.payments ?? []} issuedTotal={b.fees || b.paymentUncertain ? undefined : b.cents}/>}
+    </div>) : <><p className="fine">{due && (due.estimated ? "Vencimento estimado em " : "Vencimento informado em ")+showDate(due.date)+" · "}
       {card.closing && card.due===due?.date && "Fechamento em "+showDate(card.closing)+" · "}
       {card.billsUnavailable ? "Consulta de faturas indisponível." : "Total da fatura ainda não informado."}
-    </p>}
+    </p>{estimate.amount!==null ? <p className="cycle-total"><b>Saldo estimado a pagar {money(estimate.amount)}</b> · {estimate.basis}</p> :
+      card.uncertainPaymentMonths?.includes(month) && <p className="fine">Saldo a confirmar · {estimate.basis}</p>}
+      {expanded && <DailyPayments days={card.cyclePayments?.[month] ?? []}/>}</>}
     {rows.length>0 ? (expanded ?
       <details className="purchase-detail"><summary>Compras do ciclo · {pendingSummary(rows)}</summary>
         <CardPurchases rows={rows}/>
@@ -64,7 +84,7 @@ export function CreditCards({data,month,currentMonth,expanded=false}:{
   const balances=cards.flatMap(({card})=>card.balance===null ? [] : [card.balance]);
   const next=moveMonth(month,1);
   return <section className="panel credit-panel"><div className="panel-head wrap"><h2>Cartões de crédito</h2>
-    {balances.length>0 && <strong>{balances.length<cards.length ? "Saldo parcial" : "Saldo dos cartões"} · {money(balances.reduce((a,b)=>a+b,0))}</strong>}</div>
+    {balances.length>0 && <small>{balances.length<cards.length ? "Saldo global parcial dos cartões" : "Saldo global dos cartões"} · {money(balances.reduce((a,b)=>a+b,0))}</small>}</div>
     {cards.map(({card,bank})=>{
       const activity=card.activity ?? bank.tx.filter(t=>t.cardId===card.id && t.cents<0 && (t.pending || t.installment));
       const invoices=card.invoices ?? bank.bills.filter(b=>b.cardId===card.id);
@@ -74,7 +94,7 @@ export function CreditCards({data,month,currentMonth,expanded=false}:{
       return <article className="credit-account" key={bank.bank+":"+card.id}>
         <div className="card-heading"><BankMark bank={bank.bank}/><div className="row-copy">
           <h3>{cardTitle(card)}</h3>
-          <small>Saldo do cartão {card.balance===null ? "indisponível" : money(card.balance)}{bank.asOf && " · Atualizado em "+showDate(bank.asOf)}</small>
+          <small>Saldo global do cartão {card.balance===null ? "indisponível" : money(card.balance)}{bank.asOf && " · Atualizado em "+showDate(bank.asOf)}</small>
         </div></div>
         <CreditLimit card={card}/>
         <CardCycle card={card} month={month} currentMonth={currentMonth} expanded={expanded} invoices={invoices} activity={activity}/>
@@ -90,5 +110,7 @@ export function CreditCards({data,month,currentMonth,expanded=false}:{
         </div>}
       </article>;
     })}
+    {expanded && data.map(b=>b.unassignedCardPayments?.length ? <DailyPayments key={b.bank} days={b.unassignedCardPayments}
+      label={banks[b.bank].name+" · Pagamentos com fatura a identificar"}/> : null)}
   </section>;
 }

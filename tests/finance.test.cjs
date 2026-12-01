@@ -298,7 +298,8 @@ test("a Agenda destaca a fatura do mês e identifica previsão, compras sem cicl
   assert.match(html,/Total da fatura ainda não informado/);
   card.invoices.push({id:"oficial",cardId:"card",bank:"itau",date:"2026-12-21",title:"Dezembro",cents:21000});
   html=render();
-  assert.match(html,/Total informado · Vencimento em 21 dez/);
+  assert.match(html,/Saldo a pagar a confirmar/);
+  assert.match(html,/Total emitido R\$\s*210,00 · Vencimento em 21 dez/);
   assert.doesNotMatch(html,/Vencimento estimado em 23 dez/);
 });
 
@@ -620,4 +621,151 @@ test("a tela reúne as cinco instituições em um aviso e mostra histórico, pre
   const unavailable=render([],{data:bankIds.map(id=>emptyBank(id,"error"))});
   assert.equal((unavailable.match(/A consulta do extrato está indisponível/g)||[]).length,1);
   assert.doesNotMatch(unavailable,/Nenhuma parcela/);
+});
+
+// Synthetic bank statements. Exercise the adapter, agenda and card view together.
+const cycleCard={...simpleCard,creditData:{balanceCloseDate:"2027-02-04",balanceDueDate:"2027-02-12"}};
+const februaryBill={...invoice("feb","2027-02-12",1860),billClosingDate:"2027-02-04"};
+function movement(id,date,description,amount,type="DEBIT",extra={}) {
+  return {id,date,description,amount,type,status:"POSTED",currencyCode:"BRL",...extra};
+}
+async function snapshot({accounts=[bankAccount,cycleCard],bills=[],rows={},loans=[],asOf="2027-02-10",connector={name:"MeuPluggy"},month=asOf.slice(0,7)}={}) {
+  const mock=provider(u=>{
+    if(u.pathname==="/items/item") return {status:"UPDATED",connector,lastUpdatedAt:asOf};
+    if(u.pathname==="/accounts") return {results:accounts};
+    if(u.pathname==="/bills") return {results:Array.isArray(bills) ? bills : bills[u.searchParams.get("accountId")] ?? []};
+    if(u.pathname==="/loans") return {results:loans};
+    return {results:rows[u.searchParams.get("accountId")] ?? []};
+  });
+  return readBank({...itauConfig,PLUGGY_NUBANK_ITEM_ID:"item"},"nubank",month,mock,asOf);
+}
+
+test("pagamentos parciais na conta e no cartão abatem uma vez e aparecem por dia antes da próxima emissão",async()=>{
+  const cash=movement("a","2027-02-06","Pagamento de fatura",1300);
+  const card=movement("credito","2027-02-07","Pagamento recebido",1300,"CREDIT");
+  const second=movement("b","2027-02-09","Pagamento da fatura",300);
+  const bank=await snapshot({bills:[februaryBill],rows:{
+    conta:[cash,cash,second,{...second,id:"futuro",date:"2027-02-11"},
+      {...second,id:"pendente",status:"PENDING"},{...second,id:"outro-banco",description:"Pagamento de fatura Santander"}],
+    cartao:[card,{...card,id:"cashback",description:"Cashback",operationType:"CASHBACK"}]}});
+  const bill=bank.bills[0];
+  assert.deepEqual([bill.cents,bill.remaining,bill.paymentSource],[186000,26000,"ledger"]);
+  assert.deepEqual(bill.payments,[{date:"2027-02-06",cents:130000},{date:"2027-02-09",cents:30000}]);
+  const saved={id:"cadastro",bank:"nubank",title:"Cartão",date:bill.date,kind:"cartao",cents:186000,paid:false};
+  const agenda=buildAgenda([bank],bank.tx,[saved],"2027-02","2027-02-10");
+  const invoiceRow=agenda.find(r=>r.id===bill.id);
+  assert.equal(invoiceRow.cents,26000);assert.equal(invoiceRow.saved.id,saved.id);
+  assert.deepEqual(reserveTotals(agenda),{informed:0,forecast:26000,unknown:0});
+  const html=require("react-dom/server").renderToStaticMarkup(require("react").createElement(
+    require("../app/credit-cards.tsx").CreditCards,{data:[bank],month:"2027-02",currentMonth:"2027-02",expanded:true}));
+  assert.match(html,/Saldo estimado a pagar R\$\s*260,00/);
+  assert.match(html,/Total emitido R\$\s*1\.860,00/);assert.match(html,/Pagamentos por dia/);
+  assert.match(html,/Saldo estimado após o dia · R\$\s*560,00/);
+});
+
+test("comprovantes do emissor prevalecem sobre espelhos, preservam encargos e aceitam um novo pagamento parcial",async()=>{
+  const receipt=(id,amount)=>({id,paymentDate:"2027-02-06",amount,currencyCode:"BRL"});
+  const following={...invoice("mar","2027-03-12",420),payments:[receipt("p1",120),receipt("p2",80),receipt("p1",120)],
+    financeCharges:[{id:"f",type:"IOF",amount:5,currencyCode:"BRL"}]};
+  const credit=(id,amount,date)=>movement(id,date,"Pagamento recebido",amount,"CREDIT",{
+    operationType:"PAGAMENTO_FATURA",creditCardMetadata:{billId:"mar"}});
+  const rows={cartao:[credit("um",120,"2027-02-06"),credit("dois",80,"2027-02-06")],
+    conta:[movement("espelho","2027-02-07","Pagamento de fatura",120)]};
+  const read=async()=>(await snapshot({bills:[februaryBill,following],rows})).bills[0];
+  let b=await read();
+  assert.equal(b.paymentSource,"statement");assert.equal(b.remaining,166500);
+  assert.deepEqual(b.payments,[{date:"2027-02-06",cents:20000}]);
+  rows.cartao.push(credit("novo",500,"2027-02-09"));
+  b=await read();assert.equal(b.remaining,116500);assert.equal(b.paymentSource,"ledger");assert.equal(b.fees,500);
+});
+
+test("um débito de fatura sem cartão identificável entre dois cartões fica para conferência",async()=>{
+  const extra={...cycleCard,id:"segundo",number:"xxxx3333"};
+  const p=movement("p","2027-02-08","Pagamento de fatura",100);
+  const read=()=>snapshot({accounts:[bankAccount,cycleCard,extra],bills:{cartao:[februaryBill],
+    segundo:[{...februaryBill,id:"outro-cartao"}]},rows:{conta:[p]}});
+  let b=await read();
+  assert.deepEqual(b.unassignedCardPayments,[{date:p.date,cents:10000}]);
+  assert.ok(b.bills.every(f=>f.paymentUncertain && f.remaining===null));
+  assert.equal(reserveTotals(buildAgenda([b],b.tx,[],"2027-02","2027-02-10")).unknown,2);
+  p.description="Pagamento de fatura cartão final 3333";b=await read();
+  assert.equal(b.bills.find(f=>f.cardId==="segundo").remaining,176000);
+  assert.equal(b.bills.find(f=>f.cardId==="cartao").remaining,null);
+});
+
+test("pagamentos do emissor sem a lista de encargos dão saldo estimado e não uma baixa confirmada",async()=>{
+  const following={...invoice("mar","2027-03-12",420),
+    payments:[{id:"p",paymentDate:"2027-02-06",amount:1860,currencyCode:"BRL"}]};
+  const bank=await snapshot({bills:[februaryBill,following]});
+  const b=bank.bills[0];assert.equal(b.remaining,0);assert.equal(b.paymentSource,"partial");
+  const row=buildAgenda([bank],bank.tx,[],"2027-02","2027-02-10").find(r=>r.id===b.id);
+  assert.equal(row.estimated,true);assert.equal(row.bankPaid,false);
+});
+
+test("dois pagamentos iguais são distintos e estornar um deles recompõe o saldo",async()=>{
+  const first=movement("p","2027-02-07","Pagamento recebido",140,"CREDIT");
+  const second={...first,id:"q",date:"2027-02-09",amount:100};
+  const reversed=movement("r","2027-02-10","Estorno de pagamento de fatura",100,"DEBIT",{operationType:"ESTORNO"});
+  const bank=await snapshot({bills:[februaryBill],rows:{cartao:[first,{...first,id:"outro"},second,reversed],
+    conta:[movement("espelho","2027-02-07","Pagamento de fatura",140)]}});
+  assert.equal(bank.bills[0].remaining,158000);
+  assert.deepEqual(bank.bills[0].payments,[{date:first.date,cents:28000},{date:second.date,cents:10000},{date:reversed.date,cents:-10000}]);
+});
+
+test("antecipação de fatura aberta reduz compras uma vez e preserva saldo direto já líquido",async()=>{
+  const purchases=movement("loja","2027-02-03","Loja",360,"DEBIT",{creditCardMetadata:{billForecastDate:"2027-02"}});
+  const pay=movement("p","2027-02-06","Pagamento de fatura",100);
+  const rows={cartao:[purchases],conta:[pay]};
+  const amounts=b=>buildAgenda([b],b.tx,[],"2027-02","2027-02-10").filter(r=>r.month==="2027-02").map(r=>r.cents);
+  const bank=await snapshot({rows});assert.deepEqual(amounts(bank),[26000]);
+  const direct=await snapshot({rows,accounts:[bankAccount,{...cycleCard,balance:260}],connector:{name:"Cartões",isOpenFinance:false}});
+  assert.deepEqual(amounts(direct),[26000]);
+  pay.amount=360;assert.deepEqual(amounts(await snapshot({rows})),[]);
+});
+
+test("extrato pessoal mostra liberações e quitação, preserva o histórico e encerra só a previsão do contrato identificado",async()=>{
+  const rows=[
+    ...["10","11"].flatMap((m,i)=>["44","55"].map(n=>movement(n+m,"2026-"+m+"-07","Empréstimo contrato "+n+" · Parcela "+(i+1)+" de 6",80))),
+    movement("q","2026-11-30","Quitação antecipada de empréstimo contrato 44",319),
+    movement("consig","2026-11-29","Liberação de crédito consignado",900,"CREDIT"),
+    movement("fgts","2026-11-28","Antecipação saque-aniversário FGTS",500,"CREDIT"),
+    movement("saque","2026-11-27","Saque-aniversário FGTS",150,"CREDIT"),
+    movement("s","2026-11-26","Depósito FGTS",300,"CREDIT"),
+    movement("parcial","2026-11-25","Quitação parcial de empréstimo contrato 76",30)
+  ];
+  const bank=await snapshot({asOf:"2026-12-01",rows:{conta:rows}});
+  assert.deepEqual(bank.loans,[]);
+  assert.deepEqual(bank.previousLoanPayments.slice(0,3).map(t=>[t.date,t.loanEvent,t.loanFunding]),[
+    ["2026-11-30","settlement",undefined],["2026-11-29","release","payroll"],["2026-11-28","release","fgts"]]);
+  assert.equal(bank.previousLoanPayments.length,8);
+  const entries=buildAgenda([bank],bank.tx,[],"2026-12","2026-12-01").filter(r=>r.kind==="emprestimo");
+  assert.ok(entries.length && entries.every(r=>r.title.includes("55")));
+  const html=require("react-dom/server").renderToStaticMarkup(require("react").createElement(
+    require("../app/loan-contracts.tsx").LoanContracts,{data:[bank],entries,transactions:[],overrides:{},loading:false,canEdit:true,onInstallment:()=>{}}));
+  assert.match(html,/30\/11\/2026 · Efetivado · Quitação identificada no extrato/);
+  assert.match(html,/Crédito liberado · Consignado/);assert.match(html,/Crédito liberado · Antecipação do FGTS/);
+});
+
+test("contrato informa o primeiro desconto futuro e a quitação, sem duplicar desconto em folha ou FGTS na reserva",async()=>{
+  const first="2027-01-08", base={id:"folha",productName:"Crédito pessoal",type:"CREDITO_PESSOAL_COM_CONSIGNACAO",currencyCode:"BRL",
+    firstInstallmentDueDate:first,payments:{contractOutstandingBalance:1000},installmentPeriodicity:"MONTHLY",dueDate:"2028-01-08"};
+  const fgts={...base,id:"fundo",productName:"Antecipação do FGTS",type:undefined,
+    installments:{balloonPayments:[{dueDate:first,amount:{value:180,currencyCode:"BRL"}}]}};
+  const retired={...base,id:"encerrado",settlementDate:"2026-11-30"};
+  const bank=await snapshot({accounts:[],asOf:"2026-12-01",loans:[base,fgts,retired]});
+  assert.deepEqual(bank.loans.map(l=>[l.firstDue,l.funding,l.settledOn]),[
+    [first,"payroll",null],[first,"fgts",null],[first,"payroll","2026-11-30"]]);
+  const entries=buildAgenda([bank],[],[],"2026-12","2026-12-01");
+  assert.deepEqual(entries.map(r=>r.funding).sort(),["fgts","payroll"]);
+  assert.ok(entries.every(r=>r.date===first));
+  assert.deepEqual(reserveTotals(entries),{informed:0,forecast:0,unknown:0});
+});
+
+test("liquidação em outra conta ou no contrato cancela somente as previsões com o mesmo número",async()=>{
+  const payments=["10","11"].flatMap((m,i)=>["81","82","83"].map(ref=>movement(ref+m,"2026-"+m+"-06",
+    "Parcela "+(i+1)+"/9 · Empréstimo contrato "+ref,55)));
+  const bank=await snapshot({accounts:[bankAccount,{...bankAccount,id:"poupanca"}],asOf:"2026-12-01",
+    loans:[{id:"closed",contractNumber:"82",currencyCode:"BRL",settlementDate:"2026-11-28"}],
+    rows:{conta:payments,poupanca:[movement("fechamento","2026-11-30","Quitação de empréstimo contrato 81",290)]}});
+  assert.ok(bank.regularExpenses.length>0 && bank.regularExpenses.every(r=>r.title.includes("83")));
 });

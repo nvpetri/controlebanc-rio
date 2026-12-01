@@ -1,25 +1,30 @@
 import {bankSourceId, bankSuggestions, cardDueForMonth, cardTitle, moveMonth,
-  type Bank, type BankData, type Bill, type Due, type Kind, type Payday, type Tx} from "./finance";
+  type Bank, type BankData, type Bill, type Card, type Due, type Kind, type LoanFunding, type Payday, type Tx} from "./finance";
 
 export type AgendaEntry = {
   id:string; bank:Bank; kind:Kind; title:string; month:string; date:string|null; cents:number|null;
   source:"manual"|"bill"|"scheduled"|"loan"|"forecast"; note:string; paid:boolean; bankPaid?:boolean;
-  estimated?:boolean; verify?:boolean; closing?:string|null; saved?:Due;
+  estimated?:boolean; verify?:boolean; closing?:string|null; saved?:Due; faceCents?:number; funding?:LoanFunding;
 };
 
 function fromDue(d:Due):AgendaEntry {
   return {...d,month:d.date.slice(0,7),source:"manual",note:"Cadastrado na agenda",saved:d};
 }
 function fromBill(b:Bill,today:string):AgendaEntry {
-  const settled=b.remaining===0 || b.cents<=0;
-  const remaining=b.remaining ?? b.cents;
-  return {...b,kind:"cartao",month:b.date.slice(0,7),cents:settled?Math.max(0,b.cents):remaining,
-    source:"bill",note:settled ? "Sem saldo a pagar" : b.remaining!=null ? "Saldo apurado no ciclo seguinte" : "Valor emitido · baixa ainda não informada",
-    paid:settled,bankPaid:settled,verify:!settled && b.date<today};
+  const estimated=b.paymentSource==="ledger" || b.paymentSource==="partial";
+  const settled=!b.paymentUncertain && (b.remaining===0 || b.cents<=0);
+  const remaining=b.paymentUncertain ? null : b.remaining ?? b.cents;
+  const note=b.paymentSource==="partial" ? "Pagamentos informados · encargos a confirmar" :
+    b.paymentUncertain ? "Pagamento com fatura a identificar · saldo a confirmar" :
+    estimated ? "Saldo estimado pelos pagamentos do extrato" : settled ? "Sem saldo a pagar" :
+    b.remaining!=null ? "Saldo apurado no ciclo seguinte" : "Valor emitido · baixa ainda não informada";
+  return {...b,kind:"cartao",month:b.date.slice(0,7),faceCents:b.cents,cents:settled ? 0 : remaining,
+    source:"bill",note,paid:settled,bankPaid:settled && !estimated,estimated:estimated || undefined,verify:!settled && b.date<today};
 }
 const fold=(s:string)=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toLowerCase().replace(/\s+/g," ");
 function matches(a:AgendaEntry,b:AgendaEntry) {
-  if (a.bank!==b.bank || a.kind!==b.kind || !a.date || a.date!==b.date || a.cents===null || a.cents!==b.cents) return false;
+  if (a.bank!==b.bank || a.kind!==b.kind || !a.date || a.date!==b.date || a.cents===null) return false;
+  if (a.cents!==b.cents && !(a.source==="manual" && b.source==="bill" && a.cents===b.faceCents)) return false;
   return a.kind!=="conta" || fold(a.title)===fold(b.title);
 }
 // A match without a shared bank ID must be unambiguous in both directions.
@@ -46,6 +51,19 @@ function installmentForecastCents(activity:Tx[],month:string) {
   return cents;
 }
 
+export function openCycleEstimate(card:Card,period:string) {
+  const direct=card.due?.startsWith(period) ? card.openAmount : null;
+  if (direct!=null) return {amount:Math.max(0,direct),basis:"Saldo da fatura em aberto"};
+  if (card.uncertainPaymentMonths?.includes(period)) return {amount:null,basis:"Pagamento com fatura a identificar"};
+  const projected=card.transactionsUnavailable ? 0 : installmentForecastCents(card.activity ?? [],period);
+  const purchases=card.cycleAmounts?.[period];
+  const paid=(card.cyclePayments?.[period] ?? []).reduce((sum,p)=>sum+p.cents,0);
+  const amount=purchases===undefined && !projected ? null : Math.max(0,(purchases ?? 0)+projected-Math.max(0,paid));
+  const basis=paid ? "Estimativa pelas compras e pagamentos do ciclo" : projected ?
+    "Estimativa com parcelas previstas para o ciclo" : "Estimativa pelas compras do ciclo";
+  return {amount,basis};
+}
+
 export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], month:string, today:string, overrides:Record<string,boolean>={}):AgendaEntry[] {
   const next=moveMonth(month,1), current=today.slice(0,7);
   const entries=new Map<string,AgendaEntry>();
@@ -57,24 +75,16 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
       for (const period of [month,next]) {
         if (period<current || [...invoices.values()].some(b=>b.cardId===card.id && b.date.startsWith(period))) continue;
         const due=cardDueForMonth(card,period,current);
-        const directAmount=card.due?.startsWith(period) ? card.openAmount : undefined;
-        if (directAmount!=null && directAmount<=0) continue;
-        const projected=card.transactionsUnavailable ? 0 : installmentForecastCents(card.activity ?? [],period);
-        const cycleAmount=card.cycleAmounts?.[period];
-        const subtotal=directAmount ?? (projected ? (cycleAmount ?? 0)+projected : cycleAmount);
+        const {amount,basis}=openCycleEstimate(card,period);
+        if (amount===0) continue;
         // A dated cycle without an invoice is still useful even when its amount is missing.
         const currentUnknown=period===month && period===current && card.balance!==null && card.balance>0;
         const explicitDue=due && !due.estimated && card.balance!==0;
-        if (!explicitDue && subtotal===undefined && !currentUnknown) continue;
-        if (subtotal!==undefined && subtotal<=0 && !due) continue;
+        if (!explicitDue && amount===null && !currentUnknown) continue;
         const id=bank.bank+":cycle:"+card.id+":"+period;
         const title="Fatura · "+cardTitle(card);
         const closing=card.due===due?.date ? card.closing : null;
-        const amount=subtotal!==undefined && subtotal>0 ? subtotal : null;
-        let basis="Estimativa pelas compras do ciclo";
-        if (directAmount!=null) basis="Saldo da fatura em aberto";
-        else if (projected) basis="Estimativa com parcelas previstas para o ciclo";
-        const note=[amount!==null ? basis : "Valor da fatura a confirmar",
+        const note=[amount!==null || card.uncertainPaymentMonths?.includes(period) ? basis : "Valor da fatura a confirmar",
           due?.estimated ? "vencimento estimado" : due ? "vencimento informado" : "dia a confirmar"].join(" · ");
         entries.set(id,{id,title,bank:bank.bank,kind:"cartao",source:"forecast",date:due?.date ?? null,month:period,
           cents:amount,closing,estimated:true,paid:false,verify:!!due && due.date<today,note});
@@ -103,6 +113,20 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
   }
   for (const bank of banks) {
     for (const loan of bank.loans) {
+      if (loan.funding && !loan.settledOn && loan.balance!==0) {
+        const note=loan.funding==="payroll" ? "Desconto em folha" : "Desconto no FGTS";
+        for (const installment of loan.installmentsDue ?? []) {
+          const entry=entries.get(installment.id);
+          if (entry) {entry.funding=loan.funding;entry.note=note;}
+        }
+        const first=loan.firstDue;
+        if (first && first>=today && [month,next].includes(first.slice(0,7)) &&
+          !loan.installmentsDue?.some(b=>b.date===first)) {
+          const id=loan.id+":first:"+first;
+          entries.set(id,{id,bank:loan.bank,title:loan.title,kind:"emprestimo",date:first,month:first.slice(0,7),cents:null,
+            source:"loan",funding:loan.funding,paid:false,note:note+" · primeira parcela informada no contrato"});
+        }
+      }
       for (const p of loan.projections ?? []) {
         const cycle=p.date.slice(0,7);
         const reported=(loan.installmentsDue ?? []).some(d=>d.date===p.date) || schedules.some(d=>
@@ -135,7 +159,7 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
   }
   // Explicit links and paid flags take priority over inferred matches.
   const invoicesWithBalance=new Set(banks.flatMap(b=>[...b.bills,...b.cards.flatMap(c=>c.invoices ?? [])])
-    .filter(b=>b.remaining!=null).map(b=>b.id));
+    .filter(b=>b.remaining!=null || b.paymentUncertain).map(b=>b.id));
   const claimed=new Set<string>();
   for (const d of saved.filter(d=>bankSourceId(d.id,d.bank))) {
     const id=aliases.get(d.id) ?? d.id;
@@ -181,7 +205,7 @@ export function buildAgenda(banks:BankData[], transactions:Tx[], saved:Due[], mo
 export function reserveTotals(entries:AgendaEntry[]) {
   let informed=0, forecast=0, unknown=0;
   for (const e of entries) {
-    if (e.paid || e.verify) continue;
+    if (e.paid || e.verify || e.funding) continue;
     if (e.cents===null || !e.date) unknown++;
     else if (e.estimated) forecast+=e.cents;
     else informed+=e.cents;
