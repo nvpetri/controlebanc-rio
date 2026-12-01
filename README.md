@@ -23,6 +23,19 @@ Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank, Me
 
 [Guia oficial de acesso pessoal](https://docs.pluggy.ai/pt/docs/guides/meu-pluggy-personal-use) · [Cobertura por instituição](https://docs.pluggy.ai/pt/docs/open-finance/overview)
 
+### Contratos do Nubank e do Mercado Pago
+
+A aplicação consulta `/loans` por instituição. A Pluggy lista o conector pessoal **MeuPluggy** sem cobertura para contratos. Para uma aplicação Pluggy com acesso a conectores regulados, uma conexão do Nubank ou do Mercado Pago autorizada para operações de crédito pode fornecer esses dados. O item deve pertencer à mesma aplicação das credenciais do servidor.
+
+| Segredo opcional do servidor | Uso |
+|---|---|
+| PLUGGY_NUBANK_LOANS_ITEM_ID | Conexão do Nubank exclusiva para a consulta de contratos |
+| PLUGGY_MERCADOPAGO_LOANS_ITEM_ID | Conexão do Mercado Pago exclusiva para a consulta de contratos |
+
+Quando o segredo está ausente, o painel consulta os contratos pelo item principal do banco. A Agenda mostra os contratos recebidos, eventuais pendências de autorização e débitos de parcela identificados no extrato. Um débito isolado não fornece o saldo devedor ou o cronograma do contrato.
+
+[Cobertura do MeuPluggy](https://docs.pluggy.ai/en/docs/connections/connectors-coverage) · [Cobertura dos conectores regulados](https://docs.pluggy.ai/en/docs/open-finance/institutions-coverage)
+
 ## Agenda com dados do banco
 
 Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e parcelas de empréstimo com data e valor informados para o mês selecionado. Ao escolher uma fatura, confira o valor em aberto. Para vincular um compromisso manual, selecione o lançamento existente da mesma instituição. Uma única coincidência de data e valor já vem selecionada para confirmação. O vínculo preserva a descrição, o valor e a data cadastrados e identifica o compromisso pelo ID bancário nas consultas seguintes.
@@ -31,6 +44,7 @@ Em **Novo vencimento**, o painel lista faturas, débitos bancários agendados e 
 
 - O saldo representa o último saldo bancário fornecido em reais. A seleção do mês filtra o extrato e os vencimentos. A data do saldo aparece no cartão da instituição, quando informada.
 - O fluxo soma entradas e saídas efetivadas nas contas. Compras no crédito e transações pendentes aparecem no extrato. O pagamento da fatura entra no fluxo como débito bancário.
+- Na Agenda, cada cartão consulta lançamentos do mês anterior até o fim do mês seguinte. O identificador da fatura tem prioridade sobre o mês previsto pela Pluggy. Compras sem identificação de ciclo ficam agrupadas pela data do lançamento. O total oficial só aparece quando o banco informa a fatura. A estimativa de vencimento usa o dia informado para a fatura do mês anterior, limitado ao último dia do mês selecionado.
 - A identificação de transferências próprias usa, quando disponíveis, dados de titularidade, categoria explícita ou a mesma referência nas duas pontas com valores opostos. Uma movimentação também pode ser reclassificada no extrato. Quando as duas pontas vierem sem identificação, marque ambas.
 - A agenda mostra compromissos cadastrados, com baixa manual. Uma fatura bancária pode ser incluída após conferência do valor em aberto. O total apresentado pelo emissor pode incluir valores que já foram pagos. O aplicativo não estima parcelas a partir do valor total ou do vencimento final do empréstimo.
 - O Meu Pluggy depende dos produtos que cada instituição fornece. Boletos ainda não pagos não são descobertos automaticamente por DDA. Cadastre contas domésticas e parcelas cujo cronograma não foi disponibilizado na agenda.
@@ -48,3 +62,5 @@ npm run dev
 Use a demonstração para testar sem credenciais. O modo pessoal requer a identidade autenticada fornecida pela hospedagem privada do ChatGPT Sites. Um servidor alternativo deve prover sua própria autenticação confiável antes das rotas pessoais. Segredos locais, quando necessários, ficam em um arquivo .dev.vars ignorado pelo Git.
 
 O adaptador está em lib/pluggy.ts. As consultas usam POST /auth, GET /items/{id}, GET /accounts, GET /v2/transactions com cursor, GET /bills e GET /loans. Os testes de regras financeiras e do adaptador usam respostas simuladas e estão em tests/finance.test.cjs.
+
+Os logotipos locais identificam as respectivas instituições e vêm do catálogo [logos-bancos-br 0.8.6](https://github.com/rzmt/logos-bancos-br), com originais do diretório Open Finance. [Licença do catálogo](vendor/logos-bancos-br.LICENSE).

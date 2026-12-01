@@ -87,3 +87,25 @@ main.shell{padding-top:23px}.page-heading{align-items:flex-start;flex-direction:
 .suggestion .primary{margin-top:12px}
 .picker>.quiet{margin-top:12px}
 option{background:#1d2026;color:var(--ink)}
+
+.bank-mark{overflow:hidden;flex-shrink:0}
+.bank-mark img{display:block;width:100%;height:100%;object-fit:contain}
+.credit-panel{margin-block-end:clamp(20px,3vw,32px)}
+.credit-account,.loan-bank{border-top:1px solid var(--line);padding-block:18px}
+.credit-account:last-child,.loan-bank:last-child{padding-bottom:0}
+.card-heading,.purchase-line{display:flex;align-items:center;gap:12px}
+.card-heading h3,.card-cycle h3,.unassigned h4{margin:0;font-size:1rem;font-weight:620;overflow-wrap:anywhere}
+.card-cycle,.unassigned{margin-top:14px}
+.cycle-total{margin-top:5px;font-size:.91rem;line-height:1.5}
+.cycle-total b{color:var(--ink)}
+.credit-panel details,.loan-bank details{margin-top:10px}
+.credit-panel summary,.loan-bank summary{color:var(--green);font-size:.9rem;line-height:1.5;cursor:pointer}
+summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}
+.next-cycle>.card-cycle{margin:10px 0 4px 6px;padding-left:12px;border-left:2px solid var(--line)}
+.card-purchases{list-style:none;margin:7px 0 0;padding:0}
+.card-purchases li{padding:9px 0;border-bottom:1px solid var(--line)}
+.card-purchases li:last-child{border-bottom:0}
+.purchase-line{justify-content:space-between;align-items:baseline;font-size:.94rem}
+.purchase-line span{overflow-wrap:anywhere;min-width:0}
+.purchase-line b{white-space:nowrap;font-weight:580}
+.card-purchases small{display:block;color:var(--muted);margin-top:3px}

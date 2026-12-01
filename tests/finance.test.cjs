@@ -112,3 +112,198 @@ test("parcela informada pelo banco mantém cartão e fatura mesmo pendente",()=>
   assert.equal(normalizeTx(tx,"itau",card).installment,undefined);
   assert.equal(normalizeTx({...tx,creditCardMetadata:{...meta,installmentNumber:6}},"itau",card).installment,undefined);
 });
+
+function provider(handler) {
+  return async (url,options)=>{
+    const u=new URL(url);
+    if(u.pathname==="/auth") return Response.json({apiKey:"fixture"});
+    assert.equal(options.headers["X-API-KEY"],"fixture");
+    const payload=await handler(u);
+    if(payload===undefined) throw new Error("Endpoint inesperado: "+u.pathname);
+    return payload instanceof Response ? payload : Response.json(payload);
+  };
+}
+const itauConfig={PLUGGY_CLIENT_ID:"app",PLUGGY_CLIENT_SECRET:"fixture",PLUGGY_ITAU_ITEM_ID:"itau-item"};
+const simpleCard={id:"cartao",name:"Visa Platinum",type:"CREDIT",subtype:"CREDIT_CARD",currencyCode:"BRL",
+  balance:1200,number:"xxxx2222",creditData:{balanceDueDate:"2026-11-19",creditLimit:4000,availableCreditLimit:2800}};
+const bankAccount={id:"conta",name:"Conta",type:"BANK",currencyCode:"BRL",balance:130};
+const creditTx=(id,date,meta={},extra={})=>({id,date,description:id,type:"DEBIT",amount:25,status:"PENDING",creditCardMetadata:meta,...extra});
+const invoice=(id,dueDate,totalAmount)=>({id,dueDate,totalAmount,totalAmountCurrencyCode:"BRL"});
+
+test("cada banco busca até o mês seguinte sem misturar ciclos, extrato e sugestões da agenda",async()=>{
+  const {bankIds,bankSuggestions}=require("../lib/finance.ts");
+  for(const bank of bankIds) {
+    const key="PLUGGY_"+bank.toUpperCase()+"_ITEM_ID";
+    const windows={};
+    const client=provider(u=>{
+      switch(u.pathname) {
+        case "/items/item":return {status:"UPDATED"};
+        case "/accounts":return {results:[simpleCard,bankAccount]};
+        case "/bills":return {results:[invoice("anterior","2026-11-19",650),invoice("atual","2026-12-20",250),
+          invoice("seguinte","2027-01-18",320)]};
+        case "/loans":return {results:[]};
+        case "/v2/transactions":{
+          const account=u.searchParams.get("accountId");
+          windows[account]=[u.searchParams.get("dateFrom"),u.searchParams.get("dateTo")];
+          if(account==="conta")return {results:[]};
+          return {results:[
+            creditTx("antes","2026-11-23",{billForecastDate:"2026-12"}),
+            creditTx("vinculada","2026-12-03",{billId:"atual",billForecastDate:"2027-01"},{status:"POSTED"}),
+            creditTx("vinculada","2026-12-03",{billForecastDate:"2027-01"}),
+            creditTx("posterior","2027-01-03",{billForecastDate:"2026-12"}),
+            creditTx("proxima","2026-12-29",{billForecastDate:"2027-01",installmentNumber:2,totalInstallments:3}),
+            creditTx("sem-ciclo","2026-11-29",{}),
+            creditTx("confirmada-sem-ciclo","2026-12-11",{},{status:"POSTED"}),
+            creditTx("estorno","2026-12-12",{billForecastDate:"2026-12"},{type:"CREDIT"}),
+            creditTx("outra","2026-10-29",{billForecastDate:"2026-12"})
+          ]};
+        }
+      }
+    });
+    const data=await readBank({...itauConfig,[key]:"item"},bank,"2026-12",client);
+    assert.equal(data.state,"ok");
+    assert.deepEqual(windows.cartao,["2026-11-01T00:00:00.000Z","2027-01-31T23:59:59.999Z"]);
+    assert.deepEqual(windows.conta,["2026-12-01T00:00:00.000Z","2026-12-31T23:59:59.999Z"]);
+    assert.equal(data.cards.length,1);
+    const card=data.cards[0];
+    assert.deepEqual(card.activity.filter(t=>t.billMonth==="2026-12").map(t=>t.title),["antes","vinculada","posterior"]);
+    assert.deepEqual(card.activity.filter(t=>t.billMonth==="2027-01").map(t=>t.title),["proxima"]);
+    assert.deepEqual(card.activity.filter(t=>!t.billMonth).map(t=>t.title),["sem-ciclo","confirmada-sem-ciclo"]);
+    assert.equal(card.activity.find(t=>t.title==="vinculada").pending,false);
+    assert.ok(data.tx.every(t=>t.date.startsWith("2026-12")));
+    assert.deepEqual(bankSuggestions([data],data.tx,"2026-12-01").map(d=>[d.date,d.cents]),[["2026-12-20",25000]]);
+    assert.deepEqual(cashTotals(data.tx),{incoming:0,outgoing:0});
+  }
+});
+test("vencimento estimado respeita o mês, o ano bissexto e um vencimento explícito",()=>{
+  const {cardDueForMonth,cardTitle}=require("../lib/finance.ts");
+  const sample={bank:"nubank",name:"Gold final 2222",lastFour:"2222",due:"2028-01-31",invoices:[]};
+  assert.equal(cardTitle(sample),"Nubank Gold · final 2222");
+  assert.equal(cardTitle({...sample,bank:"itau",name:"Itau Visa Platinum (2222)"}),"Itaú Visa Platinum · final 2222");
+  assert.deepEqual(cardDueForMonth(sample,"2028-02","2028-02"),{date:"2028-02-29",estimated:true});
+  assert.deepEqual(cardDueForMonth({...sample,due:"2028-02-25"},"2028-02","2028-02"),{date:"2028-02-25",estimated:false});
+  assert.equal(cardDueForMonth(sample,"2028-03","2028-02"),null);
+  assert.equal(cardDueForMonth(sample,"2028-02","2028-03"),null);
+});
+test("o item de crédito adicional importa contratos sem alterar as contas do item principal",async()=>{
+  for(const bank of ["nubank","mercadopago"]) {
+    const requested=[], code=bank.toUpperCase();
+    const config={PLUGGY_CLIENT_ID:"app",PLUGGY_CLIENT_SECRET:"fixture",
+      ["PLUGGY_"+code+"_ITEM_ID"]:"personal",["PLUGGY_"+code+"_LOANS_ITEM_ID"]:"credito"};
+    const mock=provider(u=>{
+      requested.push([u.pathname,u.searchParams.get("itemId")]);
+      if(u.pathname==="/items/personal") return {status:"UPDATED",connector:{name:"MeuPluggy",products:["ACCOUNTS"]}};
+      if(u.pathname==="/items/credito") return {status:"UPDATED",connector:{products:["LOANS"]}};
+      if(u.pathname==="/accounts") return {results:[bankAccount]};
+      if(u.pathname==="/v2/transactions") return {results:[]};
+      if(u.pathname==="/loans") return {results:[
+        {id:"contrato",productName:"Crédito pessoal",currencyCode:"BRL",payments:{contractOutstandingBalance:251.23},
+          installments:{dueInstallments:2,balloonPayments:[{dueDate:"2026-12-13",amount:{value:12,currencyCode:"BRL"}}]}},
+        {id:"parcial",productName:"Sem moeda",payments:{contractOutstandingBalance:10000}}
+      ]};
+    });
+    const data=await readBank(config,bank,"2026-12",mock);
+    assert.equal(data.balance,13000);
+    assert.deepEqual(requested.filter(([p])=>p==="/loans"),[["/loans","credito"]]);
+    assert.deepEqual(requested.filter(([p])=>p==="/accounts"),[["/accounts","personal"]]);
+    assert.deepEqual(data.loans.map(l=>[l.title,l.balance,l.installments]),[["Crédito pessoal",25123,2],["Sem moeda",null,null]]);
+    assert.equal(data.loans[0].installmentsDue[0].cents,1200);
+    assert.equal(data.loanNotice,undefined);
+  }
+});
+test("empréstimos distinguem falta de cobertura, consentimento, indisponibilidade e retorno vazio",async()=>{
+  const base={status:"UPDATED",connector:{isOpenFinance:true,products:["LOANS"]}};
+  for(const [detail,loanResult,resources,expected] of [
+    [{connector:{name:"MeuPluggy",products:["ACCOUNTS"]}},{results:[]},null,/MeuPluggy/],
+    [{products:["ACCOUNTS"]},{results:[]},null,/não inclui o produto/],
+    [{statusDetail:{loans:{warnings:[{code:"LOAN_001"}]}}},{results:[]},null,/precisa ser autorizado/],
+    [{resourcesCollectedAt:"2026-12-01"},{results:[]},[{type:"LOAN",status:"PENDING_AUTHORISATION"}],/aguardando autorização/],
+    [{resourcesCollectedAt:"2026-12-01"},{results:[]},[{type:"LOAN",status:"AVAILABLE"}],/ainda não entregou/],
+    [{},{results:[]},null,/ainda não retornou/],
+    [{},new Response(null,{status:503}),null,/consulta de contratos falhou/],
+    [{},new Response(null,{status:403}),null,/recusou o acesso/]
+  ]) {
+    const mock=provider(u=>{
+      if(u.pathname==="/items/itau-item") return {...base,...detail};
+      if(u.pathname==="/loans") return loanResult;
+      if(u.pathname==="/items/itau-item/resources" && resources) return {results:resources};
+      if(u.pathname==="/accounts") return {results:[bankAccount]};
+      if(u.pathname==="/v2/transactions") return {results:[]};
+    });
+    const data=await readBank(itauConfig,"itau","2026-12",mock);
+    assert.match(data.loanNotice,expected);assert.deepEqual(data.loans,[]);assert.equal(data.balance,13000);
+  }
+});
+test("débitos de parcela explícitos podem ir para a agenda sem criar contratos",()=>{
+  const {bankSuggestions,emptyBank}=require("../lib/finance.ts");
+  const row=(description,operationType,type="DEBIT")=>normalizeTx({id:"d",description,operationType,
+    date:"2026-12-16",amount:19,type,status:"PENDING"},"itau",bankAccount);
+  const pagamento=row("Pagamento de empréstimo","OPERACAO_CREDITO");
+  assert.equal(pagamento.loanPayment,true);
+  assert.equal(row("Pix parcela de empréstimo","PIX").loanPayment,false);
+  assert.equal(row("Tarifa","OPERACAO_CREDITO").loanPayment,false);
+  assert.equal(row("Parcela empréstimo","OPERACAO_CREDITO","CREDIT").loanPayment,false);
+  const bank=emptyBank("itau","ok");
+  assert.equal(bankSuggestions([bank],[pagamento],"2026-12-01")[0].kind,"emprestimo");
+  assert.deepEqual(bank.loans,[]);
+});
+
+test("cartão que recusa datas futuras conserva o extrato do mês e sinaliza a cobertura parcial",async()=>{
+  const mock=provider(u=>{
+    if(u.pathname==="/items/itau-item")return {status:"UPDATED"};
+    if(u.pathname==="/accounts")return {results:[simpleCard]};
+    if(u.pathname==="/loans" || u.pathname==="/bills")return {results:[]};
+    if(u.pathname==="/v2/transactions"){
+      if(!u.searchParams.get("dateTo").startsWith("2026-12-31"))return new Response(null,{status:422});
+      return {results:[creditTx("compras","2026-12-03",{})]};
+    }
+  });
+  const data=await readBank(itauConfig,"itau","2026-12",mock);
+  assert.equal(data.tx.length,1);
+  assert.equal(data.cards[0].activity.length,1);
+  assert.equal(data.cards[0].transactionsUnavailable,true);
+  assert.ok(data.warnings.some(w=>w.includes("mês selecionado")));
+});
+test("a indisponibilidade da conta principal não encobre contratos de outra conexão autorizada",async()=>{
+  const mock=provider(u=>{
+    if(u.pathname==="/items/principal")return {status:"LOGIN_ERROR"};
+    if(u.pathname==="/items/emprestimos")return {status:"UPDATED"};
+    if(u.pathname==="/loans")return {results:[{id:"a",currencyCode:"BRL",productName:"Crédito pessoal"}]};
+  });
+  const data=await readBank({...itauConfig,PLUGGY_NUBANK_ITEM_ID:"principal",PLUGGY_NUBANK_LOANS_ITEM_ID:"emprestimos"},"nubank","2026-12",mock);
+  assert.equal(data.state,"error");
+  assert.equal(data.loans[0].title,"Crédito pessoal");
+  assert.equal(data.balance,null);
+});
+test("a Agenda destaca a fatura do mês e identifica previsão, compras sem ciclo e próximo mês",()=>{
+  const React=require("react");
+  const {renderToStaticMarkup}=require("react-dom/server");
+  Module._extensions[".tsx"]=(mod,filename)=>{
+    const result=ts.transpileModule(fs.readFileSync(filename,"utf8"),{
+      compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}
+    });
+    mod._compile(result.outputText,filename);
+  };
+  const {CreditCards}=require("../app/credit-cards.tsx");
+  const {emptyBank}=require("../lib/finance.ts");
+  const bank=emptyBank("itau","ok");
+  const card={id:"card",bank:"itau",name:"Visa Platinum",lastFour:"6789",balance:80000,limit:200000,available:120000,
+    due:"2026-11-23",invoices:[],activity:[
+      t("pendente","itau",-3300,{rail:"card",cardId:"card",billMonth:"2027-01",pending:true}),
+      t("sem-ciclo","itau",-6000,{rail:"card",cardId:"card",pending:true})
+    ]};
+  bank.cards=[card];
+  const render=()=>renderToStaticMarkup(React.createElement(CreditCards,{data:[bank],month:"2026-12",currentMonth:"2026-12",expanded:true}));
+  let html=render();
+  assert.match(html,/Itaú Visa Platinum · final 6789/);
+  assert.match(html,/\/banks\/itau.png/);
+  assert.match(html,/Vencimento estimado em 23 dez/);
+  assert.doesNotMatch(html,/23 nov/);
+  assert.match(html,/Compras com fatura a confirmar/);
+  assert.match(html,/janeiro de 2027 · 1 pendente/);
+  assert.match(html,/Total da fatura ainda não informado/);
+  card.invoices.push({id:"oficial",cardId:"card",bank:"itau",date:"2026-12-21",title:"Dezembro",cents:21000});
+  html=render();
+  assert.match(html,/Total informado · Vencimento em 21 dez/);
+  assert.doesNotMatch(html,/Vencimento estimado em 23 dez/);
+});

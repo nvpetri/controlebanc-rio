@@ -1,4 +1,4 @@
-import { banks, emptyBank, moveMonth, validDate, type Bank, type BankData, type Tx } from "./finance";
+import { banks, cardTitle, emptyBank, moveMonth, validDate, type Bank, type BankData, type Bill, type Card, type Loan, type Tx } from "./finance";
 
 export type FinanceEnv = {
   FINANCE_OWNER_EMAIL?: string;
@@ -9,15 +9,26 @@ export type FinanceEnv = {
   PLUGGY_NUBANK_ITEM_ID?: string;
   PLUGGY_PICPAY_ITEM_ID?: string;
   PLUGGY_MERCADOPAGO_ITEM_ID?: string;
+  PLUGGY_NUBANK_LOANS_ITEM_ID?: string;
+  PLUGGY_MERCADOPAGO_LOANS_ITEM_ID?: string;
 };
 const itemNames = {infinitepay:"PLUGGY_INFINITEPAY_ITEM_ID",itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
 type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string;number?:string;creditData?:{creditLimit?:number;availableCreditLimit?:number;balanceDueDate?:string}};
-type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
+type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;operationType?:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string;billForecastDate?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
 type Person = {documentNumber?:{type?:string;value?:string}};
 type BillRow = {id:string;dueDate:string;totalAmount:number;totalAmountCurrencyCode:string};
-type LoanRow = {id:string;productName?:string;currencyCode:string;payments?:{contractOutstandingBalance?:number};installments?:{dueInstallments?:number;balloonPayments?:{dueDate?:string;amount?:{value?:number;currencyCode?:string}}[]};dueDate?:string};
+type LoanRow = {id:string;productName?:string;currencyCode?:string;payments?:{contractOutstandingBalance?:number};installments?:{dueInstallments?:number;balloonPayments?:{dueDate?:string;amount?:{value?:number;currencyCode?:string}}[]};dueDate?:string};
+type ProductDetail = {warnings?: {code:string}[]; isUpdated?:boolean};
+type Item = {status?:string;consentExpiresAt?:string;error?:{code?:string};lastUpdatedAt?:string;
+  products?:string[];connector?:{name?:string;products?:string[];isOpenFinance?:boolean};
+  statusDetail?:{loans?:ProductDetail;creditCards?:ProductDetail;transactions?:ProductDetail};resourcesCollectedAt?:string};
 type Page<T> = {results:T[];page?:number;totalPages?:number;next?:string|null};
 export function itemFor(env:FinanceEnv, bank:Bank) {return env[itemNames[bank]]?.trim();}
+export function loanItemFor(env:FinanceEnv, bank:Bank) {
+  if(bank==="nubank") return env.PLUGGY_NUBANK_LOANS_ITEM_ID?.trim() || itemFor(env,bank);
+  if(bank==="mercadopago") return env.PLUGGY_MERCADOPAGO_LOANS_ITEM_ID?.trim() || itemFor(env,bank);
+  return itemFor(env,bank);
+}
 export function hasCredentials(env:FinanceEnv) {return Boolean(env.PLUGGY_CLIENT_ID && env.PLUGGY_CLIENT_SECRET);}
 export function ownsIntegration(env:FinanceEnv,email:string) {
   return Boolean(env.FINANCE_OWNER_EMAIL?.trim()) && env.FINANCE_OWNER_EMAIL!.trim().toLowerCase() === email.trim().toLowerCase();
@@ -59,7 +70,11 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const meta=card?t.creditCardMetadata:undefined;
   const number=meta?.installmentNumber, total=meta?.totalInstallments;
   const installment=typeof number==="number" && typeof total==="number" && Number.isSafeInteger(number) && Number.isSafeInteger(total) && number>=1 && number<=total && total>1 && cents<0 ? {number,total} : undefined;
-  return {cardId:card?account.id:undefined,installment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
+  const forecast=meta?.billForecastDate;
+  const billMonth=forecast && /^\d{4}-(0[1-9]|1[0-2])$/.test(forecast) ? forecast : undefined;
+  const loanPayment=!card && cents<0 && (!t.operationType || ["OPERACAO_CREDITO","OUTROS"].includes(t.operationType)) &&
+    /^(?:parcela|pagamento|pgto|amortiza[çc][ãa]o)\s+(?:(?:de|do)\s+)?(?:empr[ée]stimo|financiamento)\b/i.test(t.description?.trim()??"");
+  return {cardId:card?account.id:undefined,installment,billMonth,loanPayment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
     rail:card?"card":"bank",scheduled:!card && t.status==="PENDING",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
 }
@@ -70,89 +85,247 @@ async function auth(env:FinanceEnv, transport:typeof fetch) {
   if(!result.apiKey) throw new ProviderError(502);
   return result.apiKey;
 }
+function apiClient(key: string, transport: typeof fetch) {
+  async function get<T>(path: string, params: Record<string,string> = {}): Promise<T> {
+    const url = new URL(path, origin);
+    url.search = new URLSearchParams(params).toString();
+    const response = await transport(url, {
+      headers: {"X-API-KEY":key, Accept:"application/json"}, signal:AbortSignal.timeout(12000)
+    });
+    if (!response.ok) throw new ProviderError(response.status);
+    return await response.json() as T;
+  }
+  async function list<T>(path: string, params: Record<string,string>) {
+    const seen = new Set<string>(), rows: T[] = [];
+    let page = 1, cursor = "";
+    for (;;) {
+      const query = {...params};
+      if (cursor) query.after = cursor;
+      else if (page > 1) query.page = String(page);
+      const result = await get<Page<T>>(path, query);
+      if (!Array.isArray(result.results)) throw new ProviderError(502);
+      rows.push(...result.results);
+      if (path === "/v2/transactions") {
+        if (!result.next) break;
+        const next = new URL(result.next, origin+path).searchParams.get("after");
+        if (!next || seen.has(next)) throw new ProviderError(502);
+        seen.add(next);
+        cursor = next;
+      } else if (page >= (result.totalPages ?? 1)) break;
+      page++;
+    }
+    return rows;
+  }
+  return {get, list};
+}
+type Client = ReturnType<typeof apiClient>;
+const itemPath = (id:string) => "/items/"+encodeURIComponent(id);
+function needsAuthorization(item:Item) {
+  return !!(item.consentExpiresAt && Date.parse(item.consentExpiresAt)<=Date.now()) ||
+    item.status==="LOGIN_ERROR" || item.error?.code==="USER_AUTHORIZATION_EXPIRED";
+}
+
+const loanWarnings: Record<string,string> = {
+  LOAN_001:"O compartilhamento de operações de crédito precisa ser autorizado no banco.",
+  LOAN_002:"Há contrato aguardando autorização no aplicativo do banco.",
+  LOAN_003:"O banco informou indisponibilidade temporária de contratos.",
+  LOAN_004:"O banco informou que há contrato indisponível para esta conexão.",
+  LOAN_005:"Os dados de parcelas são da última consulta disponível.",
+  LOAN_006:"Os dados de pagamentos são da última consulta disponível."
+};
+function loanProductNotice(item:Item, hasContracts:boolean) {
+  const detail = item.statusDetail?.loans;
+  const notices = new Set((detail?.warnings ?? []).map(w => loanWarnings[w.code]).filter(Boolean));
+  if (detail?.isUpdated === false) notices.add("A última atualização dos contratos ficou incompleta.");
+  if (notices.size) return [...notices].join(" ");
+  if (hasContracts) return undefined;
+  const products = item.connector?.products;
+  const personal = /meu\s*pluggy/i.test(item.connector?.name ?? "");
+  if ((products || personal) && !products?.includes("LOANS"))
+    return personal ? "O conector pessoal MeuPluggy não disponibiliza contratos de empréstimo."
+      : "Este conector não disponibiliza contratos de empréstimo.";
+  if (item.products && !item.products.includes("LOANS"))
+    return "A conexão não inclui o produto Empréstimos. Confira o compartilhamento de operações de crédito.";
+  return undefined;
+}
+function normalizeLoan(row:LoanRow, bank:Bank, month:string):Loan {
+  const title=row.productName?.trim() || "Contrato de crédito";
+  const count=row.installments?.dueInstallments;
+  return {
+    id:bank+":loan:"+row.id, bank, title,
+    balance:row.currencyCode==="BRL" ? asCents(row.payments?.contractOutstandingBalance) : null,
+    installments:typeof count==="number" && Number.isSafeInteger(count) && count>=0 ? count : null,
+    end:calendarDate(row.dueDate),
+    installmentsDue:(row.installments?.balloonPayments ?? []).flatMap(payment => {
+      const date=calendarDate(payment.dueDate), cents=asCents(payment.amount?.value);
+      if (!date?.startsWith(month) || cents===null || cents<=0 || payment.amount?.currencyCode!=="BRL") return [];
+      return [{id:bank+":installment:"+row.id+":"+date+":"+cents,bank,title,date,cents}];
+    })
+  };
+}
+async function readLoans(client:Client, itemId:string, item:Item, month:string, data:BankData) {
+  if (needsAuthorization(item)) {
+    data.loanNotice="Revise a autorização da conexão de empréstimos no provedor.";
+    return;
+  }
+  try {
+    const rows = await client.list<LoanRow>("/loans",{itemId});
+    const contracts = new Map(rows.filter(l => l.id).map(l => [l.id,l]));
+    data.loans = [...contracts.values()].map(l => normalizeLoan(l,data.bank,month));
+    data.loanNotice = loanProductNotice(item,data.loans.length>0);
+  } catch (error) {
+    const denied = error instanceof ProviderError && [401,403].includes(error.status);
+    data.loanNotice = loanProductNotice(item,false) ?? (denied
+      ? "A Pluggy recusou o acesso aos contratos desta conexão. Confira o acesso ao produto Empréstimos."
+      : "A consulta de contratos falhou. Tente consultar as conexões novamente.");
+    return;
+  }
+  if (data.loans.length || data.loanNotice) return;
+  if (item.connector?.isOpenFinance && item.resourcesCollectedAt) {
+    try {
+      const resources = await client.list<{type:string;status:string}>(itemPath(itemId)+"/resources",{});
+      const kinds = ["LOAN","FINANCING","INVOICE_FINANCING","UNARRANGED_ACCOUNT_OVERDRAFT"];
+      const statuses = resources.filter(r => kinds.includes(r.type)).map(r => r.status);
+      if (statuses.includes("PENDING_AUTHORISATION")) data.loanNotice=loanWarnings.LOAN_002;
+      else if (statuses.includes("AVAILABLE")) data.loanNotice="O banco compartilhou operações de crédito. A Pluggy ainda não entregou os contratos.";
+      else if (statuses.includes("TEMPORARILY_UNAVAILABLE")) data.loanNotice=loanWarnings.LOAN_003;
+      else if (statuses.includes("UNAVAILABLE")) data.loanNotice=loanWarnings.LOAN_004;
+      else if (!statuses.length) data.loanNotice="Na última consulta, o banco não compartilhou contratos para esta autorização.";
+    } catch { /* A consulta de contratos já terminou. O diagnóstico adicional é opcional. */ }
+  }
+  data.loanNotice ??= "A Pluggy ainda não retornou contratos para esta conexão.";
+}
+
+function dateWindow(firstMonth:string, lastMonth:string) {
+  return {dateFrom:firstMonth+"-01T00:00:00.000Z",
+    dateTo:new Date(Date.parse(moveMonth(lastMonth,1)+"-01T00:00:00.000Z")-1).toISOString()};
+}
+async function readAccounts(client:Client, itemId:string, item:Item, month:string, data:BankData, notes:Set<string>) {
+  const bank=data.bank;
+  data.asOf=calendarDate(item.lastUpdatedAt);
+  if (item.status && item.status!=="UPDATED") notes.add("A instituição ainda não confirmou uma atualização completa.");
+  const accounts=await client.list<AccountRow>("/accounts",{itemId});
+  if (accounts.some(a=>a.currencyCode!=="BRL")) notes.add("As somas incluem somente valores em reais.");
+  const cash=accounts.filter(a=>a.type==="BANK" && a.currencyCode==="BRL");
+  const balances=cash.map(a=>asCents(a.balance));
+  if (balances.length && balances.every(x=>x!==null)) data.balance=balances.reduce<number>((sum,x)=>sum+x!,0);
+  else notes.add("Saldo em reais não informado para todas as contas desta instituição.");
+
+  const previous=moveMonth(month,-1), next=moveMonth(month,1);
+  const ledgerWindow=dateWindow(month,month), cardWindow=dateWindow(previous,next);
+  async function readAccount(account:AccountRow) {
+    const isCard=account.subtype==="CREDIT_CARD";
+    const period=isCard ? cardWindow : ledgerWindow;
+    let tx:Tx[]=[];
+    let transactionsUnavailable=false;
+    try {
+      const listTransactions=(window:ReturnType<typeof dateWindow>)=>
+        client.list<TransactionRow>("/v2/transactions",{accountId:account.id,...window});
+      let rows:TransactionRow[];
+      try {rows=await listTransactions(period);}
+      catch (error) {
+        if (!isCard || !(error instanceof ProviderError) || ![400,422].includes(error.status)) throw error;
+        rows=await listTransactions(ledgerWindow);
+        transactionsUnavailable=true;
+        notes.add("Um dos cartões aceitou apenas a consulta do mês selecionado.");
+      }
+      const unique = new Map<string,Tx>();
+      for (const raw of rows) {
+        const row=normalizeTx(raw,bank,account);
+        if (!row || row.date<period.dateFrom.slice(0,10) || row.date>period.dateTo.slice(0,10)) continue;
+        if (row.pending && unique.get(row.id)?.pending===false) continue;
+        unique.set(row.id,row);
+      }
+      tx=[...unique.values()];
+      data.tx.push(...tx.filter(t=>t.date.startsWith(month)));
+    } catch {
+      transactionsUnavailable=true;
+      notes.add("Extrato parcial. Uma das contas não devolveu as movimentações do período.");
+    }
+    if (!isCard) return;
+    const credit=account.creditData;
+    const card:Card={id:account.id,bank,name:account.name || banks[bank].name,
+      lastFour:String(account.number ?? "").trim().match(/\d{4}$/)?.[0] ?? "",
+      balance:asCents(account.balance),limit:asCents(credit?.creditLimit),available:asCents(credit?.availableCreditLimit),
+      due:calendarDate(credit?.balanceDueDate),transactionsUnavailable};
+    const byId=new Map<string,Bill>();
+    try {
+      const bills=await client.list<BillRow>("/bills",{accountId:account.id});
+      for (const bill of bills) {
+        const date=calendarDate(bill.dueDate), cents=asCents(bill.totalAmount);
+        if (!bill.id || !date || cents===null || bill.totalAmountCurrencyCode!=="BRL") continue;
+        const id=bank+":bill:"+bill.id;
+        byId.set(id,{id,bank,cardId:card.id,title:"Fatura · "+cardTitle(card),date,cents});
+      }
+    } catch {
+      card.billsUnavailable=true;
+      notes.add("O conector não devolveu as faturas de um dos cartões.");
+    }
+    const warnings=item.statusDetail?.creditCards?.warnings ?? [];
+    if (warnings.some(w=>w.code==="CC_005")) {
+      card.billsUnavailable=true;
+      notes.add("Confira a permissão de faturas de cartão no banco.");
+    }
+    if (warnings.some(w=>w.code==="CC_006") || item.statusDetail?.transactions?.isUpdated===false) {
+      card.transactionsUnavailable=true;
+      notes.add("O banco não confirmou a atualização das compras do cartão.");
+    }
+    card.invoices=[...byId.values()].filter(b=>b.date.slice(0,7)>=previous && b.date.slice(0,7)<=next)
+      .sort((a,b)=>a.date.localeCompare(b.date));
+    for (const row of tx) {
+      const invoice=row.billId && byId.get(row.billId);
+      if (invoice) row.billMonth=invoice.date.slice(0,7);
+    }
+    card.activity=tx.filter(t=>t.cents<0)
+      .sort((a,b)=>a.date.localeCompare(b.date) || a.title.localeCompare(b.title,"pt-BR"));
+    data.cards.push(card);
+    data.bills.push(...card.invoices.filter(b=>b.date.startsWith(month) && b.cents>0));
+  }
+  await Promise.all(accounts.filter(a=>a.currencyCode==="BRL" && (a.type==="BANK" || a.subtype==="CREDIT_CARD")).map(readAccount));
+  data.cards.sort((a,b)=>a.name.localeCompare(b.name,"pt-BR") || a.id.localeCompare(b.id));
+}
+
 export async function readBank(env:FinanceEnv, bank:Bank, month:string, transport:typeof fetch=fetch):Promise<BankData> {
-  const itemId=itemFor(env,bank);
-  if(!itemId || !hasCredentials(env)) return emptyBank(bank);
-  const data=emptyBank(bank,"ok");
+  const itemId=itemFor(env,bank), loansId=loanItemFor(env,bank);
+  if ((!itemId && !loansId) || !hasCredentials(env)) return emptyBank(bank);
+  const data=emptyBank(bank,itemId ? "ok" : "missing");
   const notes=new Set<string>();
   try {
-    const key=await auth(env,transport);
-    async function get<T>(path:string, params:Record<string,string>={}):Promise<T> {
-      const url=new URL(path,origin); url.search=new URLSearchParams(params).toString();
-      const r=await transport(url,{headers:{"X-API-KEY":key,Accept:"application/json"},signal:AbortSignal.timeout(12000)});
-      if(!r.ok) throw new ProviderError(r.status);
-      return await r.json() as T;
-    }
-    async function list<T>(path:string,params:Record<string,string>) {
-      const seen=new Set<string>();
-      const rows:T[]=[];
-      let page=1;
-      let cursor="";
-      for(;;) {
-        const query={...params};
-        if(cursor) query.after=cursor;
-        if(page>1 && !cursor) query.page=String(page);
-        const result=await get<Page<T>>(path,query);
-        if(!Array.isArray(result.results)) throw new ProviderError(502);
-        rows.push(...result.results);
-        if(path==="/v2/transactions") {
-          if(!result.next) break;
-          const next=new URL(result.next,origin+path).searchParams.get("after");
-          if(!next || seen.has(next)) throw new ProviderError(502);
-          seen.add(next);cursor=next;
-        } else if(page>=(result.totalPages??1)) break;
-        page++;
-      }
-      return rows;
-    }
-    const item=await get<{status?:string;consentExpiresAt?:string;error?:{code?:string};lastUpdatedAt?:string}>("/items/"+encodeURIComponent(itemId));
-    if((item.consentExpiresAt && Date.parse(item.consentExpiresAt)<=Date.now()) || item.status==="LOGIN_ERROR" || item.error?.code==="USER_AUTHORIZATION_EXPIRED")
-      return emptyBank(bank,"error",["Revise ou renove a autorização desta conta no Meu Pluggy."]);
-    data.asOf=calendarDate(item.lastUpdatedAt);
-    if(item.status && item.status!=="UPDATED") notes.add("A instituição ainda não confirmou uma atualização completa.");
-    const accounts=await list<AccountRow>("/accounts",{itemId});
-    if(accounts.some(a=>a.currencyCode!=="BRL")) notes.add("As somas incluem somente valores em reais.");
-    const cash=accounts.filter(a=>a.type==="BANK" && a.currencyCode==="BRL");
-    const balances=cash.map(a=>asCents(a.balance));
-    if(balances.length && balances.every(x=>x!==null)) data.balance=(balances as number[]).reduce((n,x)=>n+x,0);
-    else notes.add("Saldo em reais não informado para todas as contas desta instituição.");
-    const from=month+"-01T00:00:00.000Z";
-    const to=new Date(Date.parse(moveMonth(month,1)+"-01T00:00:00.000Z")-1).toISOString();
-    const readAccount=async(a:AccountRow) => {
-      try {
-        const raw=await list<TransactionRow>("/v2/transactions",{accountId:a.id,dateFrom:from,dateTo:to});
-        for(const t of raw) {const row=normalizeTx(t,bank,a);if(row && row.date.startsWith(month)) data.tx.push(row);}
-      } catch {notes.add("Extrato parcial. Uma das contas não devolveu as movimentações do mês.");}
-      if(a.subtype!=="CREDIT_CARD") return;
-      const credit=a.creditData;
-      data.cards.push({id:a.id,bank,name:a.name||banks[bank].name,lastFour:String(a.number??"").match(/\d{4}$/)?.[0]??"",
-        balance:asCents(a.balance),limit:asCents(credit?.creditLimit),available:asCents(credit?.availableCreditLimit),due:calendarDate(credit?.balanceDueDate)});
-      try {
-        const listBills=await list<BillRow>("/bills",{accountId:a.id});
-        for(const b of listBills) {
-          const date=calendarDate(b.dueDate), cents=asCents(b.totalAmount);
-          if(!date || !b.id || !date.startsWith(month) || cents===null || cents<=0 || b.totalAmountCurrencyCode!=="BRL") continue;
-          data.bills.push({cardId:a.id,id:bank+":bill:"+b.id,bank,title:"Fatura · "+(a.name||banks[bank].name),date,cents});
+    const client=apiClient(await auth(env,transport),transport);
+    const primary=itemId ? client.get<Item>(itemPath(itemId)) : null;
+    const loanItem=loansId && loansId!==itemId ? client.get<Item>(itemPath(loansId)) : primary;
+    await Promise.all([
+      (async () => {
+        if (!primary || !itemId) return;
+        try {
+          const item=await primary;
+          if (needsAuthorization(item)) {
+            data.state="error";
+            notes.add("Revise ou renove a autorização desta conta no Meu Pluggy.");
+            return;
+          }
+          await readAccounts(client,itemId,item,month,data,notes);
+        } catch (error) {
+          data.state="error";
+          notes.add(connectionError(error));
         }
-      } catch {notes.add("O conector não devolveu as faturas.");}
-    };
-    await Promise.all(accounts.filter(a=>a.currencyCode==="BRL" && (a.type==="BANK" || a.subtype==="CREDIT_CARD")).map(readAccount));
-    try {
-      const loans=await list<LoanRow>("/loans",{itemId});
-      for(const l of loans) if(l.id && l.currencyCode==="BRL") data.loans.push({id:bank+":loan:"+l.id,bank,title:l.productName||"Contrato de crédito",
-        balance:asCents(l.payments?.contractOutstandingBalance),installments:l.installments?.dueInstallments??null,end:calendarDate(l.dueDate),
-        installmentsDue:(l.installments?.balloonPayments??[]).flatMap(payment=>{
-          const date=calendarDate(payment.dueDate), cents=asCents(payment.amount?.value);
-          if(!date?.startsWith(month) || !cents || cents<0 || payment.amount?.currencyCode!=="BRL") return [];
-          return [{id:bank+":installment:"+l.id+":"+date+":"+cents,bank,title:l.productName||"Parcela de empréstimo",date,cents}];
-        })});
-    } catch {notes.add("O conector não devolveu os contratos de crédito.");}
-  } catch(e) {
-    const message=e instanceof ProviderError && (e.status===401 || e.status===403) ? "Revise as credenciais e a autorização no Meu Pluggy." : "Consulta indisponível. Confira a conexão e tente novamente.";
-    return emptyBank(bank,"error",[message]);
+      })(),
+      (async () => {
+        if (!loanItem || !loansId) return;
+        try {await readLoans(client,loansId,await loanItem,month,data);}
+        catch {data.loanNotice="Não foi possível consultar a conexão de empréstimos.";}
+      })()
+    ]);
+  } catch (error) {
+    return emptyBank(bank,"error",[connectionError(error)]);
   }
   data.tx=Array.from(new Map(data.tx.map(x=>[x.id,x])).values());
-  data.bills=Array.from(new Map(data.bills.map(x=>[x.id,x])).values());
+  data.bills=Array.from(new Map(data.bills.map(x=>[x.id,x])).values()).sort((a,b)=>a.date.localeCompare(b.date));
   data.warnings=[...notes];
   return data;
+}
+function connectionError(error:unknown) {
+  return error instanceof ProviderError && [401,403].includes(error.status)
+    ? "Revise as credenciais e a autorização no Meu Pluggy."
+    : "Consulta indisponível. Confira a conexão e tente novamente.";
 }

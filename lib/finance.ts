@@ -11,11 +11,12 @@ export const isBank = (v: unknown): v is Bank => typeof v === "string" && Object
 export const kinds = {conta: "Conta", cartao: "Fatura de cartão", emprestimo: "Parcela de empréstimo"} as const;
 export type Kind = keyof typeof kinds;
 export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
-export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; cardId?: string; billId?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; loanPayment?: boolean; cardId?: string; billId?: string; billMonth?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
 export type Bill = {id: string; cardId?:string; title: string; bank: Bank; date: string; cents: number};
 export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; installmentsDue?: Bill[]};
-export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null};
-export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; warnings: string[]; asOf: string | null};
+export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null;
+  activity?:Tx[]; invoices?:Bill[]; transactionsUnavailable?:boolean; billsUnavailable?:boolean};
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; loanNotice?:string; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 export function localDay(now = new Date()) {
@@ -29,6 +30,29 @@ export function validDate(s: unknown): s is string {
 export function moveMonth(m: string, n: number) {
   const d = new Date(m+"-15T12:00:00Z"); d.setUTCMonth(d.getUTCMonth()+n);
   return d.toISOString().slice(0,7);
+}
+export function cardTitle(card: Pick<Card,"bank"|"name"|"lastFour">) {
+  const issuer = banks[card.bank].name;
+  const fold = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  const suffix = /^\d{4}$/.test(card.lastFour) ? card.lastFour : "";
+  const name = suffix ? card.name.trim().replace(new RegExp("(?:^|[\\s(·–—-]+)(?:final\\s*|[•*x]+\\s*)?"+suffix+"\\)?$","i"),"").trim() : card.name.trim();
+  const match = new RegExp("\\b"+fold(issuer)+"\\b").exec(fold(name));
+  const model = (match ? name.slice(0,match.index)+" "+name.slice(match.index+issuer.length) : name)
+    .replace(/^[\s·–—-]+|[\s·–—-]+$/g,"").replace(/\s+/g," ");
+  const title = [issuer,model].filter(Boolean).join(" ");
+  return suffix ? title+" · final "+suffix : title;
+}
+export function cardDueForMonth(card: Card, month: string, currentMonth: string) {
+  if (card.due?.startsWith(month)) return {date:card.due, estimated:false};
+  if (month < currentMonth) return null;
+  const previous = moveMonth(month,-1);
+  const dates = [card.due, ...(card.invoices ?? []).map(b => b.date)]
+    .filter((d):d is string => !!d && d.startsWith(previous)).sort();
+  const last = dates.at(-1);
+  if (!last) return null;
+  const lastDay = new Date(Date.parse(moveMonth(month,1)+"-01T00:00:00Z")-1).getUTCDate();
+  const day = Math.min(Number(last.slice(-2)),lastDay);
+  return {date:month+"-"+String(day).padStart(2,"0"), estimated:true};
 }
 export const monthName = (m: string) => new Intl.DateTimeFormat("pt-BR",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(m+"-15T12:00:00Z"));
 export const showDate = (v: string) => new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"short",timeZone:"UTC"}).format(new Date(v+"T12:00:00Z")).replace(" de "," ");
@@ -84,8 +108,19 @@ export function sampleData(month: string, today: string) {
     {id:"demo-fatura-"+current,title:"Fatura Nubank",bank:"nubank",kind:"cartao",cents:64570,date:current+"-10",paid:false},
     {id:"demo-credito-"+current,title:"Crédito pessoal · parcela 4 de 12",bank:"itau",kind:"emprestimo",cents:47000,date:current+"-15",paid:false},
   ];
-  const sampleBank = data.find(b => b.bank === "itau");
-  sampleBank?.bills.push({id:"itau:bill:demo-"+month,bank:"itau",title:"Fatura Itaú",date:date(18),cents:24890});
+  const itau = data.find(b => b.bank === "itau")!;
+  const invoice:Bill={id:"itau:bill:demo-"+month,cardId:"demo-itau",bank:"itau",title:"Fatura Itaú",date:date(18),cents:24890};
+  itau.bills.push(invoice);
+  const next=moveMonth(month,1), previous=moveMonth(month,-1);
+  const installment:Tx={id:"demo-parcela-"+next,cardId:"demo-itau",bank:"itau",title:"Livraria",
+    date:next+"-02",billMonth:next,cents:-3900,rail:"card",pending:true,internal:false,installment:{number:2,total:3}};
+  itau.cards.push({id:"demo-itau",bank:"itau",name:"Visa Platinum",lastFour:"4321",balance:24890,
+    limit:250000,available:225110,due:invoice.date,invoices:[invoice],activity:[installment]});
+  const nubank=data.find(b=>b.bank==="nubank")!;
+  const purchases=nubank.tx.filter(t=>t.rail==="card");
+  for (const row of purchases) {row.cardId="demo-nu";row.billMonth=month;row.pending=true;}
+  nubank.cards.push({id:"demo-nu",bank:"nubank",name:"Gold",lastFour:"5678",balance:8680,
+    limit:150000,available:141320,due:previous+"-20",invoices:[],activity:purchases});
   return {data,due};
 }
 
@@ -102,7 +137,7 @@ export function bankSuggestions(data: BankData[], transactions: Tx[], today: str
   for (const tx of transactions) {
     if (tx.rail !== "bank" || !tx.scheduled || tx.internal || tx.cents >= 0 || tx.date < today) continue;
     candidates.push({id:tx.bank+":scheduled:"+tx.id, bank:tx.bank, title:tx.title, date:tx.date,
-      cents:-tx.cents, kind:"conta", paid:false});
+      cents:-tx.cents, kind:tx.loanPayment ? "emprestimo" : "conta", paid:false});
   }
   const unique = new Map<string, Due>();
   for (const candidate of candidates) {
