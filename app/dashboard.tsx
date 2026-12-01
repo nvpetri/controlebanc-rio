@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState, type FormEvent} from "react";
 import {Activity, ArrowDownLeft, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, CreditCard, Landmark, LayoutGrid, Link2, ListFilter, ListOrdered, Plus, RefreshCw, Repeat2, Search, Wallet, X} from "lucide-react";
 import SuggestionPicker from "./suggestion-picker";
+import { CreditCards } from "./credit-cards";
 import {bankSuggestions,banks,bankIds,cashTotals,classify,emptyBank,kinds,money,monthName,moveMonth,sampleData,showDate,validateDue,type Bank,type BankData,type Bill,type Due,type Kind,type Mode,type Tx} from "../lib/finance";
 
 const tabs=[{label:"Visão geral",icon:LayoutGrid},{label:"Extrato",icon:ListOrdered},{label:"Agenda",icon:CalendarDays},{label:"Conexões",icon:Link2}] as const;
@@ -170,6 +171,7 @@ export default function Dashboard({today}:{today:string}) {
         <div className="bank-grid">{data.map(b=><button className={"bank-card"+(filter===b.bank?" selected":"")} key={b.bank} aria-pressed={filter===b.bank} onClick={()=>setFilter(f=>f===b.bank?"all":b.bank)}>
           <span className="bank-line"><BankMark bank={b.bank}/><span>{banks[b.bank].name}</span></span><strong>{b.balance===null?"—":money(b.balance)}</strong>
           <small>{mode==="demo"?"Saldo simulado":b.state==="missing"?"A conectar":b.state==="error"?"Revisar conexão":b.asOf?"Atualizado em "+showDate(b.asOf):"Saldo informado"}</small></button>)}</div></section>
+      <CreditCards data={selected} month={month}/>
       <div className="bottom-grid"><section className="panel"><div className="panel-head"><h2>Últimas movimentações</h2><button className="text-button" onClick={()=>go("Extrato")}>Ver extrato</button></div><Ledger rows={allTx.slice(0,5)} full={false} save={save} saving={saving}/></section>
       <section className="panel"><div className="panel-head"><h2>Vencimentos do mês</h2><button className="add-button" disabled={!canEdit} onClick={pickDue} aria-label="Novo vencimento"><Plus size={17}/></button></div><AgendaList rows={open.slice(0,5)} today={today} full={false} save={save} edit={setEditing} saving={saving}/></section></div>
     </>}
@@ -177,7 +179,7 @@ export default function Dashboard({today}:{today:string}) {
       <label className="search"><Search size={17}/><input type="search" aria-label="Pesquisar movimentação" placeholder="Pesquisar movimentação" value={query} onChange={e=>setQuery(e.target.value)}/></label></div>
       <div className="chips">{[["all","Todas"],["in","Entradas"],["out","Saídas"],["own","Transferências próprias"],["card","Cartão"]].map(([id,label])=><button key={id} aria-pressed={ledgerFilter===id} onClick={()=>setLedgerFilter(id)}>{label}</button>)}</div>
       <Ledger rows={fieldRows} full save={save} saving={saving||!canEdit}/></section>}
-    {tab==="Agenda" && <><section className="panel"><div className="panel-head wrap"><div><h2>Contas, cartões e empréstimos</h2><p className="fine">Marcar como pago atualiza a agenda. O débito entra no fluxo quando aparece no extrato bancário.</p></div><button className="primary" disabled={!canEdit} onClick={pickDue}><Plus size={17}/>Novo vencimento</button></div>
+    {tab==="Agenda" && <><CreditCards data={selected} month={month} expanded/><section className="panel"><div className="panel-head wrap"><div><h2>Contas, cartões e empréstimos</h2><p className="fine">Marcar como pago atualiza a agenda. O débito entra no fluxo quando aparece no extrato bancário.</p></div><button className="primary" disabled={!canEdit} onClick={pickDue}><Plus size={17}/>Novo vencimento</button></div>
       <div className="chips">{[["month","No mês"],["late","Em atraso"],["all","Todos os meses"]].map(([id,label])=><button key={id} aria-pressed={agendaFilter===id} onClick={()=>setAgendaFilter(id)}>{label}</button>)}</div><AgendaList rows={agenda} today={today} full save={save} edit={x=>{setError("");setEditing(x);}} saving={saving||!canEdit}/></section>
       {mode==="personal" && <div className="bottom-grid secondary"><section className="panel"><div className="panel-head"><h2>Faturas informadas pelo banco</h2></div><p className="fine">Confira o valor em aberto antes de incluir na agenda.</p>
         {bills.length?bills.map(b=><div className="ledger-row" key={b.id}><BankMark bank={b.bank}/><div className="row-copy"><strong>{b.title}</strong><small>{showDate(b.date)} · Total {money(b.cents)}</small></div><button className="text-button" disabled={!canEdit||w.due.some(x=>x.id===b.id)} onClick={()=>newDue(b)}>{w.due.some(x=>x.id===b.id)?"Na agenda":"Incluir"}</button></div>):<Empty>Nenhuma fatura recebida para este mês.</Empty>}</section>

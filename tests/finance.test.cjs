@@ -99,3 +99,16 @@ test("agenda sugere somente débitos bancários agendados e preserva IDs por ins
   assert.deepEqual(suggestions.map(x=>[x.id,x.cents]),[["infinitepay:scheduled:tx",4000],["infinitepay:bill:01",21000]]);
   assert.ok(suggestions.every(validateDue));
 });
+
+test("parcela informada pelo banco mantém cartão e fatura mesmo pendente",()=>{
+  const card={type:"CREDIT",id:"abc",currencyCode:"BRL"};
+  const tx={id:"p",type:"DEBIT",amount:51,date:"2026-12-30",status:"PENDING"};
+  const meta={installmentNumber:2,totalInstallments:5,billId:"invoice"};
+  const row=normalizeTx({...tx,creditCardMetadata:meta},"itau",card);
+  assert.deepEqual(row.installment,{number:2,total:5});
+  assert.equal(row.cardId,"abc");
+  assert.equal(row.billId,"itau:bill:invoice");
+  assert.equal(row.scheduled,false);
+  assert.equal(normalizeTx(tx,"itau",card).installment,undefined);
+  assert.equal(normalizeTx({...tx,creditCardMetadata:{...meta,installmentNumber:6}},"itau",card).installment,undefined);
+});

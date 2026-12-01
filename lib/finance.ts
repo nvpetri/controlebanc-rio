@@ -11,10 +11,11 @@ export const isBank = (v: unknown): v is Bank => typeof v === "string" && Object
 export const kinds = {conta: "Conta", cartao: "Fatura de cartão", emprestimo: "Parcela de empréstimo"} as const;
 export type Kind = keyof typeof kinds;
 export type Due = {id: string; bank: Bank; kind: Kind; title: string; date: string; cents: number; paid: boolean};
-export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; internal: boolean; ref?: string};
-export type Bill = {id: string; title: string; bank: Bank; date: string; cents: number};
+export type Tx = {id: string; bank: Bank; title: string; date: string; cents: number; rail: "bank" | "card"; pending: boolean; scheduled?: boolean; cardId?: string; billId?: string; installment?: {number:number; total:number}; internal: boolean; ref?: string};
+export type Bill = {id: string; cardId?:string; title: string; bank: Bank; date: string; cents: number};
 export type Loan = {id: string; title: string; bank: Bank; balance: number | null; installments: number | null; end: string | null; installmentsDue?: Bill[]};
-export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; bills: Bill[]; loans: Loan[]; warnings: string[]; asOf: string | null};
+export type Card = {id:string; bank:Bank; name:string; lastFour:string; balance:number|null; limit:number|null; available:number|null; due:string|null};
+export type BankData = {bank: Bank; state: "ok" | "missing" | "error"; balance: number | null; tx: Tx[]; cards: Card[]; bills: Bill[]; loans: Loan[]; warnings: string[]; asOf: string | null};
 export type Mode = "demo" | "personal";
 export const money = (cents: number) => (cents / 100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 export function localDay(now = new Date()) {
@@ -32,7 +33,7 @@ export function moveMonth(m: string, n: number) {
 export const monthName = (m: string) => new Intl.DateTimeFormat("pt-BR",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(m+"-15T12:00:00Z"));
 export const showDate = (v: string) => new Intl.DateTimeFormat("pt-BR",{day:"2-digit",month:"short",timeZone:"UTC"}).format(new Date(v+"T12:00:00Z")).replace(" de "," ");
 export function emptyBank(bank: Bank, state: BankData["state"]="missing", warnings: string[]=[]): BankData {
-  return {bank,state,balance:null,tx:[],bills:[],loans:[],warnings,asOf:null};
+  return {bank,state,balance:null,tx:[],cards:[],bills:[],loans:[],warnings,asOf:null};
 }
 export function validateDue(d: unknown): d is Due {
   if (!d || typeof d !== "object") return false;

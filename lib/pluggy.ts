@@ -11,8 +11,8 @@ export type FinanceEnv = {
   PLUGGY_MERCADOPAGO_ITEM_ID?: string;
 };
 const itemNames = {infinitepay:"PLUGGY_INFINITEPAY_ITEM_ID",itau:"PLUGGY_ITAU_ITEM_ID",nubank:"PLUGGY_NUBANK_ITEM_ID",picpay:"PLUGGY_PICPAY_ITEM_ID",mercadopago:"PLUGGY_MERCADOPAGO_ITEM_ID"} as const;
-type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string};
-type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;category?:string;paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
+type AccountRow = {id:string;type:string;subtype:string;currencyCode:string;balance:number|null;name:string;number?:string;creditData?:{creditLimit?:number;availableCreditLimit?:number;balanceDueDate?:string}};
+type TransactionRow = {id:string;description?:string;date:string;currencyCode?:string;amount:number;type:string;status:string;category?:string;creditCardMetadata?:{installmentNumber?:number;totalInstallments?:number;billId?:string};paymentData?:{referenceNumber?:string;payer?:Person;receiver?:Person}};
 type Person = {documentNumber?:{type?:string;value?:string}};
 type BillRow = {id:string;dueDate:string;totalAmount:number;totalAmountCurrencyCode:string};
 type LoanRow = {id:string;productName?:string;currencyCode:string;payments?:{contractOutstandingBalance?:number};installments?:{dueInstallments?:number;balloonPayments?:{dueDate?:string;amount?:{value?:number;currencyCode?:string}}[]};dueDate?:string};
@@ -56,7 +56,10 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
   const cents=t.type==="DEBIT" ? -Math.abs(raw) : t.type==="CREDIT" ? Math.abs(raw) : card ? -raw : raw;
   const p=t.paymentData;
   const ownCategory=/same person|mesma pessoa|mesma titularidade/i.test(t.category??"");
-  return {id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
+  const meta=card?t.creditCardMetadata:undefined;
+  const number=meta?.installmentNumber, total=meta?.totalInstallments;
+  const installment=typeof number==="number" && typeof total==="number" && Number.isSafeInteger(number) && Number.isSafeInteger(total) && number>=1 && number<=total && total>1 && cents<0 ? {number,total} : undefined;
+  return {cardId:card?account.id:undefined,installment,billId:meta?.billId?bank+":bill:"+meta.billId:undefined,id:bank+":"+account.id+":"+t.id,bank,title:t.description?.trim()||"Movimentação",date:day,cents,
     rail:card?"card":"bank",scheduled:!card && t.status==="PENDING",pending:t.status!=="POSTED",internal:!card && (sameOwner(p?.payer,p?.receiver)||ownCategory),
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
 }
@@ -121,12 +124,15 @@ export async function readBank(env:FinanceEnv, bank:Bank, month:string, transpor
         for(const t of raw) {const row=normalizeTx(t,bank,a);if(row && row.date.startsWith(month)) data.tx.push(row);}
       } catch {notes.add("Extrato parcial. Uma das contas não devolveu as movimentações do mês.");}
       if(a.subtype!=="CREDIT_CARD") return;
+      const credit=a.creditData;
+      data.cards.push({id:a.id,bank,name:a.name||banks[bank].name,lastFour:String(a.number??"").match(/\d{4}$/)?.[0]??"",
+        balance:asCents(a.balance),limit:asCents(credit?.creditLimit),available:asCents(credit?.availableCreditLimit),due:calendarDate(credit?.balanceDueDate)});
       try {
         const listBills=await list<BillRow>("/bills",{accountId:a.id});
         for(const b of listBills) {
           const date=calendarDate(b.dueDate), cents=asCents(b.totalAmount);
           if(!date || !b.id || !date.startsWith(month) || cents===null || cents<=0 || b.totalAmountCurrencyCode!=="BRL") continue;
-          data.bills.push({id:bank+":bill:"+b.id,bank,title:"Fatura · "+(a.name||banks[bank].name),date,cents});
+          data.bills.push({cardId:a.id,id:bank+":bill:"+b.id,bank,title:"Fatura · "+(a.name||banks[bank].name),date,cents});
         }
       } catch {notes.add("O conector não devolveu as faturas.");}
     };
