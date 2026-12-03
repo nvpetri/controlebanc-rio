@@ -16,3 +16,8 @@ export const classificacoes = sqliteTable("classificacoes", {
   id: text("id").notNull(),
   internal: integer("internal", {mode: "boolean"}).notNull(),
 }, t => [primaryKey({columns: [t.owner, t.id]})]);
+
+export const integracoes = sqliteTable("integracoes", {
+  owner: text("owner").primaryKey(),
+  sealed: text("sealed").notNull(),
+});

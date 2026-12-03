@@ -43,3 +43,6 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Agenda exports contain personal data.
+contas-em-dia-agenda*.json

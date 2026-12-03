@@ -100,18 +100,22 @@ export function normalizeTx(t:TransactionRow, bank:Bank, account: AccountRow):Tx
     ref:p?.referenceNumber && p.referenceNumber.length>=12 ? p.referenceNumber : undefined};
 }
 async function auth(env:FinanceEnv, transport:typeof fetch) {
-  const r=await transport(origin+"/auth",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clientId:env.PLUGGY_CLIENT_ID,clientSecret:env.PLUGGY_CLIENT_SECRET}),signal:AbortSignal.timeout(12000)});
+  const r=await transport(origin+"/auth",{redirect:"manual",method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({clientId:env.PLUGGY_CLIENT_ID,clientSecret:env.PLUGGY_CLIENT_SECRET}),signal:AbortSignal.timeout(12000)});
   if(!r.ok) throw new ProviderError(r.status);
   const result=await r.json() as {apiKey?:string};
   if(!result.apiKey) throw new ProviderError(502);
   return result.apiKey;
 }
+export async function verifyCredentials(config: FinanceEnv, transport: typeof fetch = fetch) {
+  await auth(config, transport);
+}
+
 function apiClient(key: string, transport: typeof fetch) {
   async function get<T>(path: string, params: Record<string,string> = {}): Promise<T> {
     const url = new URL(path, origin);
     url.search = new URLSearchParams(params).toString();
     const response = await transport(url, {
-      headers: {"X-API-KEY":key, Accept:"application/json"}, signal:AbortSignal.timeout(12000)
+      redirect:"manual", headers: {"X-API-KEY":key, Accept:"application/json"}, signal:AbortSignal.timeout(12000)
     });
     if (!response.ok) throw new ProviderError(response.status);
     return await response.json() as T;

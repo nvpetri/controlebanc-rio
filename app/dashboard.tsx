@@ -2,6 +2,8 @@
 import {useEffect,useRef,useState, type FormEvent} from "react";
 import {Activity, ArrowDownLeft, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, CreditCard, Landmark, LayoutGrid, Link2, ListFilter, ListOrdered, Plus, RefreshCw, Repeat2, Search, Wallet, X} from "lucide-react";
 import {buildAgenda,reserveTotals,type AgendaEntry} from "../lib/agenda";
+import {AgendaTransfer} from "./agenda-copy";
+import {ConnectionSetup} from "./connection-setup";
 import {PayPlan} from "./pay-plan";
 import SuggestionPicker from "./suggestion-picker";
 import { CreditCards } from "./credit-cards";
@@ -85,32 +87,38 @@ function AgendaList({rows,today,full,save,edit,saving}:{rows:AgendaEntry[];today
     </div>;
   })}</div>;
 }
-export default function Dashboard({today:initialToday}:{today:string}) {
+export default function Dashboard({today:initialToday,ownerSetup=false}:{today:string;ownerSetup?:boolean}) {
   const [today,setToday]=useState(initialToday);
   const current=today.slice(0,7);
-  const [tab,setTab]=useState<Tab>("Visão geral"),[mode,setMode]=useState<Mode>("demo"),[month,setMonth]=useState(current),[filter,setFilter]=useState<Bank|"all">("all");
+  const [tab,setTab]=useState<Tab>("Visão geral"),[mode,setMode]=useState<Mode>(ownerSetup?"personal":"demo"),[month,setMonth]=useState(current),[filter,setFilter]=useState<Bank|"all">("all");
   const [demo,setDemo]=useState<WalletState>(()=>({due:sampleData(current,today).due,overrides:{}}));
   const [wallet,setWallet]=useState<WalletState>(emptyWallet),[walletReady,setWalletReady]=useState(false);
   const [live,setLive]=useState<{key:string;data:BankData[]}|null>(null),[rev,setRev]=useState(0),[walletError,setWalletError]=useState("");
   const [query,setQuery]=useState(""),[ledgerFilter,setLedgerFilter]=useState("all"),[agendaFilter,setAgendaFilter]=useState("month");
   const [editing,setEditing]=useState<Due|null>(null),[saving,setSaving]=useState(false),[error,setError]=useState(""),[toast,setToast]=useState("");
   const [needsSignIn,setNeedsSignIn]=useState(false);
+  const [offline,setOffline]=useState(false);
   const [picking,setPicking]=useState(false);
   const demoKey="contas-em-dia:demo:v1:"+current;
   useEffect(()=>{
     try{
       const raw=localStorage.getItem(demoKey);
       if(raw){const s=JSON.parse(raw);if(Array.isArray(s.due)&&s.due.every(validateDue) && s.overrides && typeof s.overrides==="object") setDemo(s);}
-      if(localStorage.getItem("contas-em-dia:modo")==="personal") setMode("personal");
+      const savedMode=localStorage.getItem("contas-em-dia:modo");
+      if(savedMode==="demo" || savedMode==="personal") setMode(savedMode);
+      else if(window.matchMedia("(display-mode: standalone)").matches) setMode("personal");
     }catch{/* A demonstração continua disponível em memória. */}
   },[demoKey]);
   useEffect(()=>{
     if(mode!=="personal")return;
     const controller=new AbortController();setWalletReady(false);setWalletError("");setNeedsSignIn(false);
     fetch("/api/carteira",{signal:controller.signal,cache:"no-store"}).then(async r=>{
-      if(!controller.signal.aborted) setNeedsSignIn(r.status===401);
+      if (r.status===401 || r.status===403 || r.redirected) {
+        if(!controller.signal.aborted) setNeedsSignIn(true);
+        throw new Error("Entre de novo para consultar sua agenda.");
+      }
       const body=await r.json() as WalletState & {error?:string};if(!r.ok)throw new Error(body.error||"Falha ao ler sua agenda.");return body as WalletState;
-    }).then(w=>{if(!controller.signal.aborted){setWallet(w);setWalletReady(true);}}).catch(e=>{if(!controller.signal.aborted)setWalletError(e.message);});
+    }).then(w=>{if(!controller.signal.aborted){setWallet(w);setWalletReady(true);}}).catch(e=>{if(!controller.signal.aborted)setWalletError(e instanceof TypeError || e instanceof SyntaxError ? "Não foi possível consultar sua agenda." : e.message);});
     return ()=>controller.abort();
   },[mode,rev]);
   useEffect(()=>{
@@ -138,13 +146,25 @@ export default function Dashboard({today:initialToday}:{today:string}) {
       lastCheck=Date.now();
       setRev(r=>r+1);
     }
+    function connectivity() {
+      setOffline(!navigator.onLine);
+      if (navigator.onLine) {lastCheck=0;refresh();}
+    }
+    setOffline(!navigator.onLine);
+    window.addEventListener("online",connectivity);
+    window.addEventListener("offline",connectivity);
     const timer=window.setInterval(refresh,60000);
     document.addEventListener("visibilitychange",refresh);
-    return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+    return ()=>{
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",refresh);
+      window.removeEventListener("online",connectivity);
+      window.removeEventListener("offline",connectivity);
+    };
   },[mode,today,current]);
   useEffect(()=>{if(!toast)return;const timer=setTimeout(()=>setToast(""),3500);return()=>clearTimeout(timer);},[toast]);
   function changeMode(m:Mode) {if(mode===m)return;setMode(m);setLive(null);setError("");setWalletError("");setToast("");setEditing(null);setFilter("all");try{localStorage.setItem("contas-em-dia:modo",m);}catch{}}
-  function go(t:Tab){setTab(t);setError("");setEditing(null);}
+  function go(t:Tab){setTab(t);setError("");setEditing(null);window.scrollTo(0,0);}
   const loaded=live?.key===month+"#"+rev;
   const data=mode==="demo"?sampleData(month,today).data:loaded?live!.data:bankIds.map(b=>emptyBank(b));
   const w=mode==="demo"?demo:walletReady?wallet:emptyWallet();
@@ -198,13 +218,14 @@ export default function Dashboard({today:initialToday}:{today:string}) {
   return <div className="app"><header className="topbar"><div className="shell topbar-in">
     <button className="brand" onClick={()=>go("Visão geral")} aria-label="Contas em Dia, visão geral"><span className="brandmark"><Activity size={23} strokeWidth={2.8}/></span><span>Contas <i>em Dia</i></span></button>
     <nav className="nav" aria-label="Navegação principal">{tabs.map(({label,icon:I})=><button key={label} aria-current={tab===label?"page":undefined} onClick={()=>go(label)}><I size={16}/>{label}</button>)}</nav>
-    <div className="mode" aria-label="Dados exibidos"><button disabled={saving} aria-pressed={mode==="demo"} onClick={()=>changeMode("demo")}>Demonstração</button><button disabled={saving} aria-pressed={mode==="personal"} onClick={()=>changeMode("personal")}>Minhas contas</button></div>
+    <div className="mode" aria-label="Dados exibidos"><button disabled={saving} aria-pressed={mode==="demo"} onClick={()=>changeMode("demo")} aria-label="Demonstração">Demo<span className="desktop-only">nstração</span></button><button disabled={saving} aria-pressed={mode==="personal"} onClick={()=>changeMode("personal")}>Minhas contas</button></div>
   </div></header><main className="shell">
     <div className="page-heading"><div><p className="eyebrow">{mode==="demo"?"Demonstração · dados fictícios":"Finanças pessoais"}</p><h1>{tab==="Agenda"?"Agenda de vencimentos":tab}</h1></div>
     {tab!=="Conexões"?<div className="controls"><BankSelect value={filter} change={setFilter}/><div className="month-select"><button aria-label="Mês anterior" onClick={()=>setMonth(m=>moveMonth(m,-1))}><ChevronLeft size={16}/></button><span>{monthName(month)}</span><button aria-label="Próximo mês" onClick={()=>setMonth(m=>moveMonth(m,1))}><ChevronRight size={16}/></button></div></div>:<button className="outline" onClick={()=>{changeMode("personal");setRev(n=>n+1);}}><RefreshCw size={16}/>Consultar conexões</button>}</div>
-    {mode==="personal" && !loaded && <p className="notice" role="status">Consultando os bancos…</p>}
-    {incomplete && tab!=="Conexões" && <div className="notice"><span>{sourceOk?"Cobertura parcial. Os totais usam os dados disponíveis.":"As contas bancárias ainda não forneceram dados para o painel."}</span><button className="text-button" onClick={()=>go("Conexões")}>Ver conexões</button></div>}
-    {walletError && mode==="personal" && <div className="warn" role="alert">{walletError} {needsSignIn ? <a className="text-button" href="/signin-with-chatgpt?return_to=/">Entrar na minha conta</a> : <button className="text-button" onClick={()=>setRev(n=>n+1)}>Tentar novamente</button>}</div>}
+    {mode==="personal" && offline && <p className="warn" role="status">Sem internet. Os dados podem estar desatualizados. O app consultará as conexões novamente quando a rede voltar.</p>}
+    {mode==="personal" && !offline && !loaded && <p className="notice" role="status">Consultando os bancos…</p>}
+    {incomplete && !offline && tab!=="Conexões" && <div className="notice"><span>{sourceOk?"Cobertura parcial. Os totais usam os dados disponíveis.":ownerSetup && data.every(b=>b.state==="missing" && !b.loans.length) ? "Para consultar seus bancos, abra este endereço no PC e importe a configuração em Conexões." : "As contas bancárias ainda não forneceram dados para o painel."}</span><button className="text-button" onClick={()=>go("Conexões")}>Ver conexões</button></div>}
+    {walletError && !offline && mode==="personal" && <div className="warn" role="alert">{walletError} {needsSignIn ? <a target="_top" className="text-button" href="/signin-with-chatgpt?return_to=/">Entrar na minha conta</a> : <button className="text-button" onClick={()=>setRev(n=>n+1)}>Tentar novamente</button>}</div>}
     {error && !editing && <p className="warn" role="alert">{error}</p>}
     {tab==="Visão geral" && <>
       <div className="top-grid"><section className="balance-panel">
@@ -237,11 +258,15 @@ export default function Dashboard({today:initialToday}:{today:string}) {
           setEditing({id:crypto.randomUUID(),bank:loan.bank,title:loan.title,kind:"emprestimo",
             date:month===current?today:month+"-01",cents:0,paid:false});
         }}/></div>}</>}
+    {tab==="Conexões" && mode==="personal" && ownerSetup &&
+      <ConnectionSetup active={loaded && data.some(b=>b.state!=="missing" || b.loans.length>0)} refresh={()=>setRev(n=>n+1)}/>}
+    {tab==="Conexões" && mode==="personal" && (ownerSetup || walletReady) &&
+      <AgendaTransfer hosted={ownerSetup} wallet={wallet} refresh={()=>setRev(n=>n+1)}/>}
     {tab==="Conexões" && <div className="connect-grid"><section className="panel"><div className="panel-head"><h2>Instituições</h2></div>{data.map(b=><div className="connection" key={b.bank}><BankMark bank={b.bank}/><div className="row-copy"><strong>{banks[b.bank].name}</strong><small>{mode==="demo"?"Exemplo de conta":b.state==="missing"?"Aguardando configuração":b.state==="ok"?"Conexão consultada":"Atenção à conexão"}</small>{mode==="personal" && b.warnings.map(note=><p className="fine" key={note}>{note}</p>)}</div>{mode==="personal"&&b.state==="ok"?<Check size={18}/>:<Landmark size={18}/>}</div>)}</section>
       <section className="panel guide"><div className="panel-head"><h2>Conectar pelo Meu Pluggy</h2></div><ol>
         <li>Crie sua conta no <a href="https://meu.pluggy.ai" target="_blank" rel="noreferrer">Meu Pluggy</a> e autorize o compartilhamento em cada instituição.</li>
         <li>Com o mesmo login, abra sua aplicação no <a href="https://dashboard.pluggy.ai" target="_blank" rel="noreferrer">Dashboard Pluggy</a>. Na aba Demo, use Conectar Conta e selecione MeuPluggy.</li>
-        <li>Guarde o identificador de cada banco (itemId), o Client ID e o Client Secret. Configure-os nos segredos do servidor junto ao e-mail do titular do painel.</li>
+        <li>Guarde o identificador de cada banco (itemId), o Client ID e o Client Secret. {ownerSetup ? "Use a configuração do PC nesta tela para conectá-los ao app." : "Configure-os nos segredos do servidor junto ao e-mail do titular do painel."}</li>
       </ol><p className="fine">A fonte pessoal atualiza diariamente. Contas domésticas e parcelas com dados incompletos podem ser incluídas na agenda.</p><a className="text-button" target="_blank" rel="noreferrer" href="https://meu.pluggy.ai/api-guide"><CircleHelp size={15}/>Guia oficial de integração</a></section></div>}
   </main>{picking && <SuggestionPicker suggestions={suggestions} saved={w.due} busy={saving} error={error}
     close={()=>setPicking(false)} link={(record,target)=>save({action:"link",record,target:target.id})}/>}

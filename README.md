@@ -2,6 +2,23 @@
 
 Aplicativo web privado, em português, para consolidar PicPay, Itaú, Nubank, Mercado Pago e InfinitePay. A demonstração tem dados fictícios. O modo **Minhas contas** usa a agenda privada do usuário e consulta os bancos configurados.
 
+## Usar no iPhone
+
+O Contas em Dia pode ser instalado pelo Safari. Abra o endereço HTTPS privado no iPhone e entre com a mesma conta do ChatGPT usada no computador. Toque em **Compartilhar → Adicionar à Tela de Início**, ative **Abrir como App da Web** e toque em **Adicionar**. O app abre em tela própria, usa internet e consulta os bancos no servidor ao abrir. O computador pode ficar desligado.
+
+### Aproveitar a configuração do PC
+
+1. No computador, abra o endereço **privado** do aplicativo. Entre em **Minhas contas → Conexões → Selecionar .dev.vars**.
+2. Escolha o arquivo que já funciona no app local, confira os bancos e confirme em **Salvar neste app privado**. O navegador descarta as outras variáveis. Apenas as credenciais e os identificadores da Pluggy são enviados por HTTPS. A API valida as credenciais antes de salvar e a tela mostra o resultado da consulta a cada banco.
+3. Para carregar compromissos e alterações salvos apenas no Windows, atualize o código local, abra **Conexões → Exportar agenda → Baixar agenda** no app local e use **Importar agenda do PC** no endereço privado. A cópia em JSON contém dados financeiros legíveis. Guarde-a em local privado. A importação traz apenas registros novos e preserva os que já têm o mesmo identificador.
+4. Depois, use o mesmo endereço privado nos dois aparelhos. A cópia em localhost continua independente. O endereço privado exibe a mesma agenda no PC e no iPhone.
+
+A configuração importada pode ser substituída por uma nova lista ou removida em **Conexões**. Remover as credenciais do app mantém a agenda e as autorizações bancárias na Pluggy. Não publique credenciais, arquivos de agenda ou contratos.
+
+### Hospedagem privada
+
+A importação só fica disponível com identidade autenticada, acesso restrito ao titular e sem credenciais Pluggy fixas no ambiente. Configure `FINANCE_OWNER_EMAIL` e `FINANCE_SETTINGS_KEY` nos segredos do servidor. A chave deve conter 32 bytes aleatórios codificados em Base64. Trocar a chave exige importar a configuração novamente. A migração `0001_private_pluggy` guarda a configuração cifrada por AES-GCM, associada ao usuário autenticado. A agenda é armazenada separadamente. As rotas pessoais usam `Cache-Control: private, no-store`. Não há cache offline dos dados bancários.
+
 ## Conectar as contas pessoais
 
 1. Cadastre-se em [Meu Pluggy](https://meu.pluggy.ai) e autorize cada instituição no próprio fluxo bancário.
@@ -76,3 +93,5 @@ Use a demonstração para testar sem credenciais. O modo pessoal requer a identi
 O adaptador está em lib/pluggy.ts. As consultas usam POST /auth, GET /items/{id}, GET /accounts, GET /v2/transactions com cursor, GET /bills e GET /loans. Os testes de regras financeiras e do adaptador usam respostas simuladas e estão em tests/finance.test.cjs.
 
 Os logotipos locais identificam as respectivas instituições e vêm do catálogo [logos-bancos-br 0.8.6](https://github.com/rzmt/logos-bancos-br), com originais do diretório Open Finance. [Licença do catálogo](vendor/logos-bancos-br.LICENSE).
+
+Rode `node --test tests/finance.test.cjs tests/mobile.test.cjs` para testar os cálculos, a instalação web, a transferência de agenda e o armazenamento das conexões.

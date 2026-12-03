@@ -135,3 +135,71 @@ summary:focus-visible{outline:3px solid var(--green);outline-offset:3px}
 .contract-import input::file-selector-button,.contract-import select{padding:.5rem .75rem;background:var(--panel);color:inherit;border:1px solid var(--line);border-radius:6px}
 .contract-import details{margin:.75rem 0}
 .contract-import details ol{max-height:15rem;overflow:auto;padding-left:2rem}
+
+/* Espaço para a câmera e para o indicador de início no iPhone. */
+.app{min-height:100dvh;overflow-wrap:anywhere}
+.topbar{padding-top:env(safe-area-inset-top)}
+.shell{max-width:calc(100% - 2 * max(env(safe-area-inset-left),env(safe-area-inset-right)))}
+main.shell{padding-bottom:calc(55px + env(safe-area-inset-bottom))}
+.dialog{max-height:calc(100dvh - max(24px,env(safe-area-inset-top)) - max(24px,env(safe-area-inset-bottom)));overflow:auto}
+@media (pointer:coarse){
+  .app :is(button,select,.text-button,.search,summary){min-height:44px}
+  .app :is(.add-button,.icon-button,.month-select button){min-width:44px}
+  .app :is(input,select){font-size:max(1rem,16px)}
+  .contract-import input::file-selector-button{min-height:44px}
+  .app summary{padding-block:10px}
+  .controls{flex-wrap:wrap}
+}
+@media(max-width:720px){
+  .shell{max-width:calc(100% - 2 * max(12px,env(safe-area-inset-left),env(safe-area-inset-right)))}
+  .topbar-in{padding-block:8px;gap:6px}
+  .brand{font-size:1rem}
+  .brandmark{width:28px;height:28px}
+  .nav{
+    position:fixed;z-index:5;bottom:0;left:0;width:100%;
+    padding:6px max(8px,env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    background:#1d2026;border-top:1px solid var(--line)
+  }
+  .nav button{flex-direction:column;gap:4px;padding:7px 0;min-height:52px;font-size:.76rem;white-space:normal}
+  .nav svg{width:21px;height:21px}
+  .mode .desktop-only{display:none}
+  .mode button{white-space:normal}
+  .toast{bottom:calc(80px + env(safe-area-inset-bottom));width:max-content;max-width:90%}
+  html{scroll-padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+  main.shell{padding:18px 0 calc(100px + env(safe-area-inset-bottom))}
+  .page-heading h1{font-size:1.78rem}
+  .top-grid,.bottom-grid,.connect-grid,.next-panel{grid-template-columns:minmax(0,1fr)}
+  .next-panel .balance-detail{grid-column:1;grid-row:auto;font-size:.86rem}
+  .cash-row>div+div{padding-left:12px}
+  .cash-row strong,.bank-card>strong{font-size:clamp(1rem,4.35vw,1.2rem)}
+  .controls{gap:8px}
+  .controls .month-select{order:-1;flex:1;justify-content:space-between}
+  .controls .month-select span{font-size:.9rem;min-width:0}
+  .controls .select-wrap{justify-content:space-between}
+  .controls select{flex:1;min-width:0}
+  .notice,.warn,.next-footer,.panel-head,.form-actions{flex-wrap:wrap;gap:4px 10px}
+  .row-money{white-space:normal;text-align:right;max-width:46%}
+  .agenda-actions{flex-wrap:wrap;padding-left:0;gap:6px}
+  .app :is(.primary,.quiet,.outline,.text-button){white-space:normal}
+  .form-grid{grid-template-columns:minmax(0,1fr)}
+  .plan-day li span:last-child{max-width:45%;text-align:right}
+}
+@media(max-width:480px){
+  .controls{display:grid;grid-template-columns:minmax(0,1fr)}
+  .cash-row>div:first-child{padding-right:8px}
+}
+
+.setup-panel{margin-bottom:18px}
+.setup-panel h2{display:flex;align-items:center;gap:8px}
+.setup-panel h2 svg,.setup-list{color:var(--green);flex-shrink:0}
+.setup-list,.setup-actions{margin:14px 0 6px}
+.setup-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.setup-panel [role]{margin:14px 0 0;font-size:.9rem}
+.copy-panel summary{cursor:pointer;color:var(--green);font-weight:600}
+.copy-panel>.outline{margin-top:12px}
+@media(max-width:720px){
+  .search{width:100%}
+  .search input{flex:1;max-width:none}
+  .topbar-in{min-height:62px}
+}
